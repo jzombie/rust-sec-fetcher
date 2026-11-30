@@ -28,7 +28,7 @@ wildcards = "deny"
 highlight = "all"
 # transitive duplicates we cannot resolve from our side (pinned upstream)
 skip = [
-    # polars-error -> object_store pins quick-xml ^0.39; our direct dep is 0.42
+    # polars-error -> object_store 0.13.2 pins quick-xml ^0.39; our direct dep is 0.42
     { name = "quick-xml", version = "0.39.4" },
 ]
 
