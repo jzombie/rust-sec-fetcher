@@ -105,7 +105,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Fetch from the EDGAR feed, exact-match filter, and deduplicate in ops.
     let (entries, high_water) =
-        get_ipo_feed_entries(&client, &form_types, since, args.pages).await?;
+        get_ipo_feed_entries(&client, &form_types, since.as_ref(), args.pages).await?;
 
     if entries.is_empty() {
         println!("No IPO registration filings found in the scanned range.");

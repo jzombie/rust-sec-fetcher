@@ -83,7 +83,7 @@ pub async fn get_ipo_registration_filings(
 pub async fn get_ipo_feed_entries(
     client: &SecClient,
     form_types: &[FormType],
-    since: Option<ZonedDateTime>,
+    since: Option<&ZonedDateTime>,
     max_pages: usize,
 ) -> Result<(Vec<FeedEntry>, Option<ZonedDateTime>), Box<dyn Error>> {
     let ft_strs: Vec<&str> = form_types.iter().map(|ft| ft.as_edgar_str()).collect();

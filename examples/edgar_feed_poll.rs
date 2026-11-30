@@ -160,7 +160,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         type_filter.clone()
     };
 
-    let delta = fetch_edgar_feeds_since(&client, &types, since.clone(), max_pages).await?;
+    let delta = fetch_edgar_feeds_since(&client, &types, since.as_ref(), max_pages).await?;
     let all_entries = &delta.entries;
     let new_high_water = delta.high_water;
 

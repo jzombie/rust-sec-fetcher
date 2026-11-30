@@ -19,12 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offset-only RFC 3339 (`format_rfc3339_offset`) instead of `Display`,
   so `--since` values parse back cleanly.
 - Anchor SEC calendar reads (`updated_as_dateb`, dataset year probing,
-  quarter inference) to `America/New_York`/UTC instead of host-local time.
+  quarter inference) to `America/New_York` instead of host-local time.
 - Remove the `chrono` direct dependency; it remains only transitively via
   `polars`/`arrow`.
 - Align workspace dependency floors with the resolved lockfile
-  (`arrow`/`parquet` 60.2.0, `clap` 4.6.10) and route the test-fixtures
-  `reqwest`/`serde_json` through `[workspace.dependencies]` (no resolved-version change).
+  (`arrow`/`parquet` 60.2.0, `clap` 4.6.10,
+  `reqwest-drive` 0.13.5-alpha.2, `simd-r-drive`/`simd-r-drive-extensions`
+  0.17.7-alpha) and route the test-fixtures `reqwest`/`serde_json`
+  through `[workspace.dependencies]` (no resolved-version change).
 
 ## [0.6.1-alpha] - 2026-11-30
 

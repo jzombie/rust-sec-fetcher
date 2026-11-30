@@ -42,10 +42,10 @@ fn make_feed(entries: &[(&str, &str)]) -> String {
 }
 
 /// Apply the same delta filter logic as `fetch_edgar_feed_since`.
-fn delta_filter(entries: Vec<FeedEntry>, since: Option<ZonedDateTime>) -> Vec<FeedEntry> {
+fn delta_filter(entries: Vec<FeedEntry>, since: Option<&ZonedDateTime>) -> Vec<FeedEntry> {
     match since {
         None => entries,
-        Some(s) => entries.into_iter().take_while(|e| e.updated > s).collect(),
+        Some(s) => entries.into_iter().take_while(|e| e.updated > *s).collect(),
     }
 }
 
@@ -156,7 +156,7 @@ fn delta_filter_excludes_entries_at_or_before_mark() {
     let entries = parse_edgar_atom_feed(&xml).unwrap();
     // Mark is the second entry's timestamp; only the first should pass.
     let since = parse_rfc3339_offset("2026-03-13T17:30:00-04:00").unwrap();
-    let delta = delta_filter(entries, Some(since));
+    let delta = delta_filter(entries, Some(&since));
     assert_eq!(delta.len(), 1);
     assert_eq!(
         delta[0].updated,
@@ -172,7 +172,7 @@ fn delta_filter_all_new_returns_all() {
     ]);
     let entries = parse_edgar_atom_feed(&xml).unwrap();
     let since = parse_rfc3339_offset("2026-03-13T16:00:00-04:00").unwrap();
-    let delta = delta_filter(entries, Some(since));
+    let delta = delta_filter(entries, Some(&since));
     assert_eq!(delta.len(), 2);
 }
 
@@ -185,7 +185,7 @@ fn delta_filter_nothing_new_returns_empty() {
     let entries = parse_edgar_atom_feed(&xml).unwrap();
     // Mark is at or after every entry
     let since = parse_rfc3339_offset("2026-03-13T18:00:00-04:00").unwrap();
-    let delta = delta_filter(entries, Some(since));
+    let delta = delta_filter(entries, Some(&since));
     assert!(delta.is_empty());
 }
 

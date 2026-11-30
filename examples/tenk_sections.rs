@@ -48,7 +48,7 @@ struct Args {
     /// Select the 10-K whose filing date falls in this calendar year (e.g. --year 2022).
     /// If omitted, the most recent 10-K is used.
     #[arg(long)]
-    year: Option<i32>,
+    year: Option<i16>,
 
     /// List all available 10-K filings for this ticker (date, accession number) and exit.
     #[arg(long)]
@@ -90,11 +90,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let filings = fetch_10k_filings(&client, cik).await?;
         let filing = filings
             .iter()
-            .find(|f| {
-                f.filing_date
-                    .map(|d| d.year() as i32 == year)
-                    .unwrap_or(false)
-            })
+            .find(|f| f.filing_date.map(|d| d.year() == year).unwrap_or(false))
             .ok_or_else(|| format!("No 10-K filing found for {} in year {}", ticker, year))?;
         let date = filing
             .filing_date

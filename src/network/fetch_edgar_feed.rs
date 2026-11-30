@@ -40,40 +40,65 @@ static HTML_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]*>").unwrap());
 /// Parses an RFC 3339 timestamp with numeric UTC offset into a
 /// [`ZonedDateTime`], preserving the original offset.
 ///
-/// Unlike [`ZonedDateTime`]'s `FromStr` (RFC 9557, which requires an IANA
-/// zone annotation in brackets), this accepts the offset-only form EDGAR
-/// emits (e.g. `"2024-06-15T10:30:00-04:00"`). A trailing `Z`/`z` is treated
-/// as `+00:00`, and a lowercase `t` separator is accepted. Returns an error
-/// for anything else.
+/// Accepts the offset-only form EDGAR emits (e.g.
+/// `"2024-06-15T10:30:00-04:00"`). A trailing `Z`/`z` is treated as `+00:00`,
+/// and a lowercase `t` separator is accepted. A trailing RFC 9557 zone
+/// annotation (e.g. `"...-04:00[-04:00]"`, as produced by [`ZonedDateTime`]'s
+/// `Display`) is accepted only when it agrees with the numeric offset — the
+/// annotation is validated by `jiff` and must resolve to the same instant
+/// *and* offset, otherwise an error is returned. Anything else is rejected.
 ///
 /// Pair with [`format_rfc3339_offset`] for a lossless round-trip: formatted
 /// output always parses back to the same instant *and* offset.
 pub fn parse_rfc3339_offset(s: &str) -> Result<ZonedDateTime, jiff::Error> {
     const FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.f%:z";
-    // Normalize a lowercase `t` separator at its fixed byte offset first, so
-    // `t`+`Z` inputs take the same path as `T`+offset inputs. Byte 10 being
-    // ASCII `t` guarantees a char boundary on both sides of the slice.
-    let normalized;
-    let input = if s.as_bytes().get(10) == Some(&b't') {
-        normalized = format!("{}T{}", &s[..10], &s[11..]);
-        normalized.as_str()
-    } else {
-        s
-    };
-    if let Some(prefix) = input.strip_suffix(['Z', 'z']) {
-        return ZonedDateTime::strptime(FORMAT, format!("{prefix}+00:00"));
+    fn parse_offset_only(s: &str) -> Result<ZonedDateTime, jiff::Error> {
+        // Normalize a lowercase `t` separator at its fixed byte offset first,
+        // so `t`+`Z` inputs take the same path as `T`+offset inputs. Byte 10
+        // being ASCII `t` guarantees a char boundary on both sides of the
+        // slice.
+        let normalized;
+        let input = if s.as_bytes().get(10) == Some(&b't') {
+            normalized = format!("{}T{}", &s[..10], &s[11..]);
+            normalized.as_str()
+        } else {
+            s
+        };
+        if let Some(prefix) = input.strip_suffix(['Z', 'z']) {
+            return ZonedDateTime::strptime(FORMAT, format!("{prefix}+00:00"));
+        }
+        ZonedDateTime::strptime(FORMAT, input)
     }
-    ZonedDateTime::strptime(FORMAT, input)
+    // Accept `ZonedDateTime`'s own `Display` output: a trailing `[...]`
+    // annotation is allowed only when `jiff` validates it (full RFC 9557
+    // grammar) and it resolves to the same instant and offset as the
+    // offset-only prefix. Conflicting or malformed annotations
+    // (`-04:00[UTC]`, `-04:00[]`, `-04:00[garbage]`) are rejected.
+    if let (Some(open), true) = (s.rfind('['), s.ends_with(']')) {
+        let prefix = &s[..open];
+        // The prefix must itself be offset-only; anything else (nested
+        // brackets, missing offset) fails here.
+        let prefix_dt = parse_offset_only(prefix)?;
+        let full_dt: ZonedDateTime = s.parse()?;
+        if full_dt.timestamp() == prefix_dt.timestamp() && full_dt.offset() == prefix_dt.offset() {
+            return Ok(prefix_dt);
+        }
+        // Same trick as below: re-parse with the offset-only grammar so the
+        // returned error is a `jiff::Error` without manufacturing one.
+        return ZonedDateTime::strptime(FORMAT, s);
+    }
+    parse_offset_only(s)
 }
 
 /// Formats a [`ZonedDateTime`] as offset-only RFC 3339 (e.g.
 /// `"2024-06-15T10:30:00-04:00"`), suitable for [`parse_rfc3339_offset`]
 /// and for EDGAR-facing values such as `--since`.
 ///
-/// This exists because [`ZonedDateTime`]'s `Display` emits RFC 9557 with a
-/// bracketed zone annotation (e.g. `"...-04:00[-04:00]"`), which
-/// [`parse_rfc3339_offset`] rejects. Always use this helper — never
-/// `to_string()` / `{}` formatting — when the output must round-trip.
+/// This omits the RFC 9557 bracketed zone annotation that [`ZonedDateTime`]'s
+/// `Display` emits (e.g. `"...-04:00[-04:00]"`), keeping output clean for CLI
+/// and external RFC 3339 consumers. `parse_rfc3339_offset` accepts both this
+/// bracket-free form and validated bracketed `Display` output that agrees on
+/// instant and offset.
 pub fn format_rfc3339_offset(dt: &ZonedDateTime) -> String {
     const FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.f%:z";
     dt.strftime(FORMAT).to_string()
@@ -418,7 +443,7 @@ pub const EDGAR_PAGE_SIZE: usize = 40;
 pub async fn fetch_edgar_feed_since(
     client: &SecClient,
     form_type: &str,
-    since: Option<ZonedDateTime>,
+    since: Option<&ZonedDateTime>,
     max_pages: usize,
 ) -> Result<FeedDelta, Box<dyn Error>> {
     let max_pages = max_pages.max(1);
@@ -431,7 +456,6 @@ pub async fn fetch_edgar_feed_since(
             break;
         }
         let covered = since
-            .as_ref()
             .and_then(|s| page.last().map(|e| e.updated <= *s))
             .unwrap_or(false);
         before = page
@@ -450,7 +474,7 @@ pub async fn fetch_edgar_feed_since(
     // Keep only entries strictly newer than `since`.
     let entries = match since {
         None => all,
-        Some(s) => all.into_iter().take_while(|e| e.updated > s).collect(),
+        Some(s) => all.into_iter().take_while(|e| e.updated > *s).collect(),
     };
 
     Ok(FeedDelta {
@@ -477,12 +501,12 @@ pub async fn fetch_edgar_feed_since(
 pub async fn fetch_edgar_feeds_since(
     client: &SecClient,
     form_types: &[&str],
-    since: Option<ZonedDateTime>,
+    since: Option<&ZonedDateTime>,
     max_pages: usize,
 ) -> Result<FeedDelta, Box<dyn std::error::Error>> {
     let handles: Vec<_> = form_types
         .iter()
-        .map(|&ft| fetch_edgar_feed_since(client, ft, since.clone(), max_pages))
+        .map(|&ft| fetch_edgar_feed_since(client, ft, since, max_pages))
         .collect();
 
     let results = join_all(handles)
@@ -609,13 +633,59 @@ mod tests {
     }
 
     #[test]
+    fn rfc3339_offset_accepts_display_bracketed_zones() {
+        // `ZonedDateTime`'s own `Display` output must round-trip when the
+        // annotation agrees with the numeric offset.
+        for (raw, expected_offset) in [
+            (
+                "2024-06-15T10:30:00-04:00[-04:00]",
+                "2024-06-15T10:30:00-04:00",
+            ),
+            (
+                "2024-06-15T10:30:00-04:00[America/New_York]",
+                "2024-06-15T10:30:00-04:00",
+            ),
+        ] {
+            let parsed = parse_rfc3339_offset(raw).unwrap();
+            assert_eq!(format_rfc3339_offset(&parsed), expected_offset);
+        }
+        // Display output of a parsed value parses back to the same instant.
+        let parsed = parse_rfc3339_offset("2024-06-15T10:30:00-04:00").unwrap();
+        let displayed = parsed.to_string();
+        assert!(
+            displayed.contains('['),
+            "precondition: Display emits brackets: {displayed}"
+        );
+        let reparsed = parse_rfc3339_offset(&displayed).unwrap();
+        assert_eq!(reparsed.timestamp(), parsed.timestamp());
+        assert_eq!(reparsed.offset(), parsed.offset());
+    }
+
+    #[test]
+    fn rfc3339_offset_rejects_conflicting_or_malformed_brackets() {
+        // Empty, garbage, or offset-conflicting annotations are rejected even
+        // though the offset-only prefix alone would parse.
+        for raw in [
+            "2024-06-15T10:30:00-04:00[]",
+            "2024-06-15T10:30:00-04:00[invalid]",
+            "2024-06-15T10:30:00-04:00[not_a_zone!@#]",
+            "2024-06-15T10:30:00-04:00[UTC]",
+            "2024-06-15T10:30:00-04:00[Europe/London]",
+            "2024-06-15T10:30:00-04:00[foo][bar]",
+        ] {
+            assert!(
+                parse_rfc3339_offset(raw).is_err(),
+                "expected rejection: {raw}"
+            );
+        }
+    }
+
+    #[test]
     fn rfc3339_offset_rejects_non_offset_forms() {
-        // No offset at all, RFC 9557 bracketed zones, and space separators
-        // are all outside the accepted offset-only grammar.
+        // No offset at all and space separators are outside the accepted
+        // offset-only grammar (plus an optional trailing `[...]`).
         for raw in [
             "2024-06-15T10:30:00",
-            "2024-06-15T10:30:00-04:00[-04:00]",
-            "2024-06-15T10:30:00-04:00[America/New_York]",
             "2024-06-15 10:30:00Z",
             "not-a-timestamp",
             "",

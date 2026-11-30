@@ -221,14 +221,14 @@ mod tests {
     use super::*;
     use crate::models::{AccessionNumber, Cik};
 
-    fn sub(form: &str, year: i32) -> CikSubmission {
+    fn sub(form: &str, year: i16) -> CikSubmission {
         CikSubmission {
             cik: Cik::from_u64(1).unwrap(),
             entity_type: None,
             accession_number: AccessionNumber::from_str("0001234567-23-000001").unwrap(),
             form: form.to_string(),
             primary_document: PathBuf::new(),
-            filing_date: Date::new(year as i16, 1, 1).ok(),
+            filing_date: Date::new(year, 1, 1).ok(),
             items: vec![],
         }
     }
@@ -258,7 +258,7 @@ mod tests {
         // Newest-first ordering: 2024 10-Q is before 2023 10-K
         let subs = vec![sub("10-Q", 2024), sub("10-K", 2023), sub("10-K", 2022)];
         let result = CikSubmission::most_recent_by_form(&subs, &["10-K", "10-K405"]);
-        assert_eq!(result.unwrap().filing_date.unwrap().year() as i32, 2023);
+        assert_eq!(result.unwrap().filing_date.unwrap().year(), 2023);
     }
 
     #[test]
@@ -290,7 +290,7 @@ mod tests {
                 .unwrap()
                 .filing_date
                 .unwrap()
-                .year() as i32,
+                .year(),
             2024
         );
     }
