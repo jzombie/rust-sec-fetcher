@@ -1,6 +1,9 @@
 # cargo-deny supply-chain gate. Run with `cargo deny check`.
-# Advisories ignores mirror `.cargo/audit.toml` (same two transitive
-# quick-xml findings); see that file for the full justification.
+# NOTE: cargo-deny >= 0.22 scopes `unmaintained` advisories to direct
+# workspace deps by default, so transitive-only unmaintained notices are
+# not reported and must NOT be listed here (stale entries fail the check
+# as `advisory-not-detected`). The quick-xml ignores below mirror
+# `.cargo/audit.toml`; see that file for the full justification.
 
 [advisories]
 ignore = [
@@ -10,16 +13,12 @@ ignore = [
     "RUSTSEC-2026-0195",
     # chrono ecosystem maintenance has ended; 0.4.45 is final and stable
     # with no vulnerabilities. chrono is load-bearing (18 files: models,
-    # parsers, network timestamps). Migration to `time`/`jiff` is deferred
-    # deliberately: large blast radius for zero functional gain. Revisit
-    # only if a real vulnerability lands.
+    # parsers, network timestamps) and a direct dep, so it is still
+    # reported under the workspace-scoped unmaintained default.
+    # Migration to `time`/`jiff` is deferred deliberately: large blast
+    # radius for zero functional gain. Revisit only if a real
+    # vulnerability lands.
     "RUSTSEC-2026-0543", # chrono
-    "RUSTSEC-2026-0555", # chrono-tz
-    "RUSTSEC-2026-0542", # humantime
-    # bincode: transitive, serialization format stable, no vulnerabilities.
-    "RUSTSEC-2025-0141",
-    # proc-macro-error2: build-time only (via merge_derive), not shipped.
-    "RUSTSEC-2026-0173",
 ]
 
 [bans]
