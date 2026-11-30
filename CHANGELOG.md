@@ -35,4 +35,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Remove `src/bin/pulls/tenk_audit.rs`, superseded by the `sec-fetcher-tenk-parser-audit` crate.
 - Remove `scripts/tenk_raw_to_parquet.py`, superseded by the Rust Parquet bins.
-- Remove DeepWiki badges from `README.md`.
