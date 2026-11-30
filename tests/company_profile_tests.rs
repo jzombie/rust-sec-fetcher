@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use sec_fetcher::models::{Cik, CompanyProfile};
 
 fn make_profile(owner_org: Option<&str>, fiscal_year_end: Option<&str>) -> CompanyProfile {
@@ -55,14 +55,14 @@ fn test_sector_empty_string() {
 fn test_fiscal_year_end_date_valid() {
     let p = make_profile(None, Some("0926"));
     let d = p.fiscal_year_end_date().unwrap();
-    assert_eq!(d, NaiveDate::from_ymd_opt(2000, 9, 26).unwrap());
+    assert_eq!(d, Date::new(2000, 9, 26).unwrap());
 }
 
 #[test]
 fn test_fiscal_year_end_date_january() {
     let p = make_profile(None, Some("0115"));
     let d = p.fiscal_year_end_date().unwrap();
-    assert_eq!(d, NaiveDate::from_ymd_opt(2000, 1, 15).unwrap());
+    assert_eq!(d, Date::new(2000, 1, 15).unwrap());
 }
 
 #[test]

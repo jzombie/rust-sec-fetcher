@@ -17,7 +17,6 @@
 //! cargo run --example tenk_sections -- COST --section all > cost_10k.txt
 //! ```
 
-use chrono::Datelike;
 use clap::Parser;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::models::TickerSymbol;
@@ -49,7 +48,7 @@ struct Args {
     /// Select the 10-K whose filing date falls in this calendar year (e.g. --year 2022).
     /// If omitted, the most recent 10-K is used.
     #[arg(long)]
-    year: Option<i32>,
+    year: Option<i16>,
 
     /// List all available 10-K filings for this ticker (date, accession number) and exit.
     #[arg(long)]

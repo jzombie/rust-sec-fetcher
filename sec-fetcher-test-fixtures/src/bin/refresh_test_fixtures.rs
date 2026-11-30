@@ -28,7 +28,6 @@
 //!
 //! That is all.
 
-use chrono::Datelike;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sec_fetcher::config::ConfigManager;
@@ -581,7 +580,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let is_original = matches!(f.form_type(), FormType::TenK | FormType::TenK405);
                     let matches_year = f
                         .filing_date
-                        .map(|d| d.year() == *year as i32)
+                        .map(|d| i16::try_from(*year).ok() == Some(d.year()))
                         .unwrap_or(false);
                     is_original && matches_year
                 })

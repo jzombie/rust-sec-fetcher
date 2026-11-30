@@ -1,5 +1,5 @@
 use crate::models::Cik;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// Top-level company profile from the SEC EDGAR submissions endpoint.
 ///
@@ -60,7 +60,7 @@ impl CompanyProfile {
     }
 
     /// Parses [`fiscal_year_end`](CompanyProfile::fiscal_year_end) (MMDD format,
-    /// e.g. `"0926"`) into a [`chrono::NaiveDate`].
+    /// e.g. `"0926"`) into a [`Date`].
     ///
     /// The year component is set to 2000 as a stable placeholder — callers
     /// should use the date only for month/day formatting:
@@ -68,7 +68,6 @@ impl CompanyProfile {
     /// ```
     /// # use sec_fetcher::models::CompanyProfile;
     /// # use sec_fetcher::models::Cik;
-    /// # use chrono::Datelike;
     /// let profile = CompanyProfile {
     ///     cik: Cik::from_u64(320193).unwrap(),
     ///     name: "Apple Inc.".into(),
@@ -79,15 +78,15 @@ impl CompanyProfile {
     ///     website: None, investor_website: None, phone: None, description: None,
     /// };
     /// let d = profile.fiscal_year_end_date().unwrap();
-    /// assert_eq!(format!("{} {}", d.format("%b"), d.day()), "Sep 26");
+    /// assert_eq!(format!("{} {}", d.strftime("%b"), d.day()), "Sep 26");
     /// ```
-    pub fn fiscal_year_end_date(&self) -> Option<NaiveDate> {
+    pub fn fiscal_year_end_date(&self) -> Option<Date> {
         let s = self.fiscal_year_end.as_deref()?;
         if s.len() != 4 {
             return None;
         }
-        let month: u32 = s[0..2].parse().ok()?;
-        let day: u32 = s[2..4].parse().ok()?;
-        NaiveDate::from_ymd_opt(2000, month, day)
+        let month: i8 = s[0..2].parse().ok()?;
+        let day: i8 = s[2..4].parse().ok()?;
+        Date::new(2000, month, day).ok()
     }
 }

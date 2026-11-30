@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 
 /// One transaction row from a Form 4 (or Form 4/A) filing.
@@ -21,13 +21,13 @@ pub struct Form4Transaction {
     pub officer_title: Option<String>,
     pub is_ten_pct_owner: bool,
     /// Date the filing was accepted by EDGAR (from `CikSubmission`).
-    pub filing_date: Option<NaiveDate>,
+    pub filing_date: Option<Date>,
 
     // ── Transaction row ───────────────────────────────────────────────────────
     /// Human-readable security name (e.g. `"Common Stock"`).
     pub security_title: String,
     /// Date the transaction actually occurred (may differ from filing date).
-    pub transaction_date: Option<NaiveDate>,
+    pub transaction_date: Option<Date>,
     /// SEC transaction type code.
     ///
     /// Common values:

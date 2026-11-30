@@ -22,7 +22,7 @@ pub use fetch_related_ciks::{fetch_all_entity_submissions, fetch_related_ciks};
 mod fetch_edgar_feed;
 pub use fetch_edgar_feed::{
     EDGAR_PAGE_SIZE, FeedDelta, fetch_edgar_feed, fetch_edgar_feed_page, fetch_edgar_feed_since,
-    fetch_edgar_feeds_since, parse_edgar_atom_feed,
+    fetch_edgar_feeds_since, format_rfc3339_offset, parse_edgar_atom_feed, parse_rfc3339_offset,
 };
 
 mod filings;

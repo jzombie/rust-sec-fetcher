@@ -1,5 +1,5 @@
 use crate::models::Cik;
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use jiff::{ZonedDateTime, civil::Date};
 
 /// A single entry from an SEC EDGAR filing Atom feed.
 ///
@@ -40,7 +40,7 @@ pub struct FeedEntry {
     pub form_type: String,
 
     /// Date the filing was filed (from the feed summary).
-    pub filing_date: Option<NaiveDate>,
+    pub filing_date: Option<Date>,
 
     /// URL to the filing's EDGAR index page (`-index.htm`).
     /// Pass this directly to a browser or use it to construct document URLs.
@@ -51,7 +51,7 @@ pub struct FeedEntry {
     /// Use this as your high-water mark for delta polling — see the type-level
     /// docs above. Pass it to [`crate::network::fetch_edgar_feed_since`] as
     /// `since` to receive only entries filed after this point.
-    pub updated: DateTime<FixedOffset>,
+    pub updated: ZonedDateTime,
 
     /// 8-K item codes parsed from the feed summary (e.g. `["1.01", "9.01"]`).
     /// Empty for non-8-K forms.
@@ -77,7 +77,14 @@ impl FeedEntry {
     ///
     /// Pass the result to [`crate::network::fetch_edgar_feed_page`] as the
     /// `before` argument to fetch the next page of older entries.
+    ///
+    /// The timestamp is converted to `America/New_York` first: EDGAR
+    /// interprets `dateb` in US Eastern time, matching the `-04:00`/`-05:00`
+    /// offsets it emits in `<updated>`.
     pub fn updated_as_dateb(&self) -> String {
-        self.updated.format("%Y%m%d%H%M%S").to_string()
+        self.updated
+            .with_time_zone(crate::utils::eastern_time_zone())
+            .strftime("%Y%m%d%H%M%S")
+            .to_string()
     }
 }

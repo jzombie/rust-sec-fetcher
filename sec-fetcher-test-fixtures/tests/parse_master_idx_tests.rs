@@ -11,7 +11,7 @@
 //!
 //! Run `cargo run --bin refresh-test-fixtures` to recreate the fixture file.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use sec_fetcher::enums::FormType;
 use sec_fetcher::models::MasterIndexEntry;
 use sec_fetcher::parsers::parse_master_idx;
@@ -49,7 +49,7 @@ fn aapl_10k_fields_are_exact() {
     assert_eq!(e.cik, "320193");
     assert_eq!(e.company_name, "Apple Inc.");
     assert_eq!(e.form_type, "10-K");
-    assert_eq!(e.date_filed, NaiveDate::from_ymd_opt(2025, 10, 31).unwrap());
+    assert_eq!(e.date_filed, Date::new(2025, 10, 31).unwrap());
     assert_eq!(
         e.filename.as_os_str(),
         "edgar/data/320193/0000320193-25-000079.txt"
@@ -63,7 +63,7 @@ fn aapl_8k_fields_are_exact() {
     assert_eq!(e.cik, "320193");
     assert_eq!(e.company_name, "Apple Inc.");
     assert_eq!(e.form_type, "8-K");
-    assert_eq!(e.date_filed, NaiveDate::from_ymd_opt(2025, 10, 30).unwrap());
+    assert_eq!(e.date_filed, Date::new(2025, 10, 30).unwrap());
     assert_eq!(
         e.filename.as_os_str(),
         "edgar/data/320193/0000320193-25-000077.txt"
@@ -77,7 +77,7 @@ fn msft_10q_fields_are_exact() {
     assert_eq!(e.cik, "789019");
     assert_eq!(e.company_name, "MICROSOFT CORP");
     assert_eq!(e.form_type, "10-Q");
-    assert_eq!(e.date_filed, NaiveDate::from_ymd_opt(2025, 10, 29).unwrap());
+    assert_eq!(e.date_filed, Date::new(2025, 10, 29).unwrap());
     assert_eq!(
         e.filename.as_os_str(),
         "edgar/data/789019/0001193125-25-256321.txt"

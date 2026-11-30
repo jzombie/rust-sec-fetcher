@@ -1,6 +1,6 @@
 use crate::models::ThirteenfHolding;
 use crate::normalize::{Pct, compute_13f_weight_pct, normalize_13f_value_usd};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
@@ -26,7 +26,7 @@ use std::error::Error;
 /// automatically by [`crate::network::fetch_13f`].
 pub fn parse_13f_xml(
     xml: &str,
-    filing_date: Option<NaiveDate>,
+    filing_date: Option<Date>,
 ) -> Result<Vec<ThirteenfHolding>, Box<dyn Error>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);

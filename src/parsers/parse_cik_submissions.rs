@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::models::{AccessionNumber, Cik, CikSubmission};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::Value;
 
 /// Parses a single `filings` block (either `recent` or a paginated page) and
@@ -40,9 +40,7 @@ pub fn parse_cik_submissions_block(
             Err(_) => continue,
         };
 
-        let filing_date_parsed = date_val
-            .as_str()
-            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        let filing_date_parsed = date_val.as_str().and_then(|s| s.parse::<Date>().ok());
 
         // items is a comma-separated string like "2.02,9.01"
         let items = items_field

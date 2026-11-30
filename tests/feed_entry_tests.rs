@@ -1,6 +1,6 @@
 /// Unit tests for [`sec_fetcher::models::FeedEntry`].
-use chrono::DateTime;
 use sec_fetcher::models::FeedEntry;
+use sec_fetcher::network::parse_rfc3339_offset;
 
 fn make_entry(form_type: &str, items: Vec<&str>) -> FeedEntry {
     FeedEntry {
@@ -10,7 +10,7 @@ fn make_entry(form_type: &str, items: Vec<&str>) -> FeedEntry {
         form_type: form_type.to_string(),
         filing_date: None,
         filing_href: "https://www.sec.gov/cgi-bin/browse-edgar".to_string(),
-        updated: DateTime::parse_from_rfc3339("2026-01-15T13:45:00+00:00").unwrap(),
+        updated: parse_rfc3339_offset("2026-01-15T13:45:00+00:00").unwrap(),
         items: items.into_iter().map(|s| s.to_string()).collect(),
     }
 }
@@ -84,15 +84,24 @@ fn not_mid_quarter_if_no_items_at_all() {
 // ── updated_as_dateb ──────────────────────────────────────────────────────────
 
 #[test]
-fn updated_as_dateb_formats_correctly() {
+fn updated_as_dateb_converts_utc_to_eastern() {
     let entry = make_entry("8-K", vec![]);
-    // updated = 2026-01-15T13:45:00+00:00
-    assert_eq!(entry.updated_as_dateb(), "20260115134500");
+    // updated = 2026-01-15T13:45:00+00:00 → 08:45 US Eastern (EST, UTC-5).
+    assert_eq!(entry.updated_as_dateb(), "20260115084500");
 }
 
 #[test]
 fn updated_as_dateb_different_time() {
     let mut entry = make_entry("8-K", vec![]);
-    entry.updated = DateTime::parse_from_rfc3339("2025-03-07T09:05:30+00:00").unwrap();
-    assert_eq!(entry.updated_as_dateb(), "20250307090530");
+    entry.updated = parse_rfc3339_offset("2025-03-07T09:05:30+00:00").unwrap();
+    // 2025-03-07 is EST (DST starts Mar 9) → 04:05 Eastern.
+    assert_eq!(entry.updated_as_dateb(), "20250307040530");
+}
+
+#[test]
+fn updated_as_dateb_preserves_feed_offset() {
+    let mut entry = make_entry("8-K", vec![]);
+    // Feed-native Eastern offset (EDT): wall clock passes through unchanged.
+    entry.updated = parse_rfc3339_offset("2024-06-15T10:30:00-04:00").unwrap();
+    assert_eq!(entry.updated_as_dateb(), "20240615103000");
 }

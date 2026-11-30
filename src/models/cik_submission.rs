@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::enums::{FormType, Url};
 use crate::models::{AccessionNumber, Cik};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 #[derive(Clone, Debug)]
 pub struct CikSubmission {
@@ -19,7 +19,7 @@ pub struct CikSubmission {
     // TODO: Use FormType instead of String for stronger typing.
     pub form: String,
     pub primary_document: PathBuf,
-    pub filing_date: Option<NaiveDate>,
+    pub filing_date: Option<Date>,
     /// SEC 8-K item tags reported with this filing, e.g. `["2.02", "9.01"]`.
     /// Empty for non-8-K forms. Item 9.01 ("Financial Statements and Exhibits")
     /// is present on nearly every 8-K and is not meaningful for routing.
@@ -220,16 +220,15 @@ impl CikSubmission {
 mod tests {
     use super::*;
     use crate::models::{AccessionNumber, Cik};
-    use chrono::Datelike;
 
-    fn sub(form: &str, year: i32) -> CikSubmission {
+    fn sub(form: &str, year: i16) -> CikSubmission {
         CikSubmission {
             cik: Cik::from_u64(1).unwrap(),
             entity_type: None,
             accession_number: AccessionNumber::from_str("0001234567-23-000001").unwrap(),
             form: form.to_string(),
             primary_document: PathBuf::new(),
-            filing_date: chrono::NaiveDate::from_ymd_opt(year, 1, 1),
+            filing_date: Date::new(year, 1, 1).ok(),
             items: vec![],
         }
     }
@@ -308,7 +307,7 @@ mod tests {
             accession_number: AccessionNumber::from_str("0000320193-24-000001").unwrap(),
             form: form.to_string(),
             primary_document: PathBuf::from(primary_doc),
-            filing_date: chrono::NaiveDate::from_ymd_opt(2024, 6, 15),
+            filing_date: Date::new(2024, 6, 15).ok(),
             items: items.into_iter().map(|s| s.to_string()).collect(),
         }
     }

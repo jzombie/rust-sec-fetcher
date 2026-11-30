@@ -1,5 +1,5 @@
 use crate::models::Form4Transaction;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
@@ -14,7 +14,7 @@ use std::str::FromStr;
 /// Fetch the XML via [`crate::network::fetch_form4`].
 pub fn parse_form4_xml(
     xml: &str,
-    filing_date: Option<NaiveDate>,
+    filing_date: Option<Date>,
 ) -> Result<Vec<Form4Transaction>, Box<dyn Error>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -116,11 +116,7 @@ pub fn parse_form4_xml(
                             is_ten_pct_owner,
                             filing_date,
                             security_title: std::mem::take(&mut security_title),
-                            transaction_date: NaiveDate::parse_from_str(
-                                &transaction_date_str,
-                                "%Y-%m-%d",
-                            )
-                            .ok(),
+                            transaction_date: transaction_date_str.parse::<Date>().ok(),
                             transaction_code: std::mem::take(&mut transaction_code),
                             shares: Decimal::from_str(&shares_str).unwrap_or_default(),
                             price_per_share: Decimal::from_str(&price_str)

@@ -21,10 +21,11 @@
 //! [`MINIMUM_FILINGS_THRESHOLD`] times in the *most recent* quarter must be a
 //! named variant.  A miss means a high-frequency type is unaccounted for.
 
-use chrono::Datelike;
+use jiff::Timestamp;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::enums::FormType;
 use sec_fetcher::network::{SecClient, fetch_edgar_master_index};
+use sec_fetcher::utils::eastern_time_zone;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use strum::IntoEnumIterator;
@@ -49,8 +50,11 @@ const MINIMUM_FILINGS_THRESHOLD: usize = 2_000;
 /// - July  20, 2026  →  (2026, 2)
 /// - Oct    5, 2026  →  (2026, 3)
 fn last_completed_quarter() -> (u16, u8) {
-    let today = chrono::Local::now().date_naive();
-    let month = today.month();
+    // SEC filing quarters follow US Eastern time.
+    let today = Timestamp::now()
+        .to_zoned_datetime(eastern_time_zone())
+        .date();
+    let month = today.month() as u32;
     let year = today.year() as u16;
     let current_q = ((month - 1) / 3 + 1) as u8;
     if current_q == 1 {

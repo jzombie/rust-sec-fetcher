@@ -1,8 +1,8 @@
 use crate::enums::Url;
 use crate::models::{Cik, FeedEntry};
 use crate::network::SecClient;
-use chrono::{DateTime, FixedOffset, NaiveDate};
 use futures::future::join_all;
+use jiff::{ZonedDateTime, civil::Date};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
@@ -36,6 +36,73 @@ static ITEM_CODE: Lazy<Regex> = Lazy::new(|| Regex::new(r"Item (\d+(?:\.\d+)?):"
 
 /// Strips HTML tags from a string.
 static HTML_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]*>").unwrap());
+
+/// Parses an RFC 3339 timestamp with numeric UTC offset into a
+/// [`ZonedDateTime`], preserving the original offset.
+///
+/// Accepts the offset-only form EDGAR emits (e.g.
+/// `"2024-06-15T10:30:00-04:00"`). A trailing `Z`/`z` is treated as `+00:00`,
+/// and a lowercase `t` separator is accepted. A trailing RFC 9557 zone
+/// annotation (e.g. `"...-04:00[-04:00]"`, as produced by [`ZonedDateTime`]'s
+/// `Display`) is accepted only when it agrees with the numeric offset — the
+/// annotation is validated by `jiff` and must resolve to the same instant
+/// *and* offset, otherwise an error is returned. Anything else is rejected.
+///
+/// Pair with [`format_rfc3339_offset`] for a lossless round-trip: formatted
+/// output always parses back to the same instant *and* offset.
+pub fn parse_rfc3339_offset(s: &str) -> Result<ZonedDateTime, jiff::Error> {
+    const FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.f%:z";
+    fn parse_offset_only(s: &str) -> Result<ZonedDateTime, jiff::Error> {
+        // Normalize a lowercase `t` separator at its fixed byte offset first,
+        // so `t`+`Z` inputs take the same path as `T`+offset inputs. Byte 10
+        // being ASCII `t` guarantees a char boundary on both sides of the
+        // slice.
+        let normalized;
+        let input = if s.as_bytes().get(10) == Some(&b't') {
+            normalized = format!("{}T{}", &s[..10], &s[11..]);
+            normalized.as_str()
+        } else {
+            s
+        };
+        if let Some(prefix) = input.strip_suffix(['Z', 'z']) {
+            return ZonedDateTime::strptime(FORMAT, format!("{prefix}+00:00"));
+        }
+        ZonedDateTime::strptime(FORMAT, input)
+    }
+    // Accept `ZonedDateTime`'s own `Display` output: a trailing `[...]`
+    // annotation is allowed only when `jiff` validates it (full RFC 9557
+    // grammar) and it resolves to the same instant and offset as the
+    // offset-only prefix. Conflicting or malformed annotations
+    // (`-04:00[UTC]`, `-04:00[]`, `-04:00[garbage]`) are rejected.
+    if let (Some(open), true) = (s.rfind('['), s.ends_with(']')) {
+        let prefix = &s[..open];
+        // The prefix must itself be offset-only; anything else (nested
+        // brackets, missing offset) fails here.
+        let prefix_dt = parse_offset_only(prefix)?;
+        let full_dt: ZonedDateTime = s.parse()?;
+        if full_dt.timestamp() == prefix_dt.timestamp() && full_dt.offset() == prefix_dt.offset() {
+            return Ok(prefix_dt);
+        }
+        // Same trick as below: re-parse with the offset-only grammar so the
+        // returned error is a `jiff::Error` without manufacturing one.
+        return ZonedDateTime::strptime(FORMAT, s);
+    }
+    parse_offset_only(s)
+}
+
+/// Formats a [`ZonedDateTime`] as offset-only RFC 3339 (e.g.
+/// `"2024-06-15T10:30:00-04:00"`), suitable for [`parse_rfc3339_offset`]
+/// and for EDGAR-facing values such as `--since`.
+///
+/// This omits the RFC 9557 bracketed zone annotation that [`ZonedDateTime`]'s
+/// `Display` emits (e.g. `"...-04:00[-04:00]"`), keeping output clean for CLI
+/// and external RFC 3339 consumers. `parse_rfc3339_offset` accepts both this
+/// bracket-free form and validated bracketed `Display` output that agrees on
+/// instant and offset.
+pub fn format_rfc3339_offset(dt: &ZonedDateTime) -> String {
+    const FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.f%:z";
+    dt.strftime(FORMAT).to_string()
+}
 
 // ---------------------------------------------------------------------------
 // Atom XML parser
@@ -73,7 +140,7 @@ impl PartialEntry {
             .and_then(|m| m.as_str().parse::<u64>().ok())
             .and_then(|n| Cik::from_u64(n).ok());
 
-        let updated = DateTime::parse_from_rfc3339(&self.updated).ok()?;
+        let updated = parse_rfc3339_offset(&self.updated).ok()?;
 
         let company_name = COMPANY_FROM_TITLE
             .captures(&self.title)
@@ -88,7 +155,7 @@ impl PartialEntry {
         let filing_date = FILED_DATE
             .captures(&summary_plain)
             .and_then(|c| c.get(1))
-            .and_then(|m| NaiveDate::parse_from_str(m.as_str(), "%Y-%m-%d").ok());
+            .and_then(|m| m.as_str().parse::<Date>().ok());
 
         let items: Vec<String> = ITEM_CODE
             .captures_iter(&summary_plain)
@@ -352,7 +419,7 @@ pub struct FeedDelta {
     /// Timestamp of the newest entry across all fetched pages. Use this as
     /// `since` on your next call to receive only what is filed after this
     /// moment. `None` only when the feed returned no entries at all.
-    pub high_water: Option<DateTime<FixedOffset>>,
+    pub high_water: Option<ZonedDateTime>,
 }
 
 /// EDGAR caps every feed response at this many entries per page.
@@ -376,7 +443,7 @@ pub const EDGAR_PAGE_SIZE: usize = 40;
 pub async fn fetch_edgar_feed_since(
     client: &SecClient,
     form_type: &str,
-    since: Option<DateTime<FixedOffset>>,
+    since: Option<&ZonedDateTime>,
     max_pages: usize,
 ) -> Result<FeedDelta, Box<dyn Error>> {
     let max_pages = max_pages.max(1);
@@ -389,7 +456,7 @@ pub async fn fetch_edgar_feed_since(
             break;
         }
         let covered = since
-            .and_then(|s| page.last().map(|e| e.updated <= s))
+            .and_then(|s| page.last().map(|e| e.updated <= *s))
             .unwrap_or(false);
         before = page
             .last()
@@ -402,12 +469,12 @@ pub async fn fetch_edgar_feed_since(
     }
 
     // High-water is the newest entry seen, before any delta filter.
-    let high_water = all.first().map(|e| e.updated);
+    let high_water = all.first().map(|e| e.updated.clone());
 
     // Keep only entries strictly newer than `since`.
     let entries = match since {
         None => all,
-        Some(s) => all.into_iter().take_while(|e| e.updated > s).collect(),
+        Some(s) => all.into_iter().take_while(|e| e.updated > *s).collect(),
     };
 
     Ok(FeedDelta {
@@ -434,7 +501,7 @@ pub async fn fetch_edgar_feed_since(
 pub async fn fetch_edgar_feeds_since(
     client: &SecClient,
     form_types: &[&str],
-    since: Option<DateTime<FixedOffset>>,
+    since: Option<&ZonedDateTime>,
     max_pages: usize,
 ) -> Result<FeedDelta, Box<dyn std::error::Error>> {
     let handles: Vec<_> = form_types
@@ -451,9 +518,9 @@ pub async fn fetch_edgar_feeds_since(
         .iter()
         .flat_map(|d| d.entries.iter().cloned())
         .collect();
-    entries.sort_by_key(|b| std::cmp::Reverse(b.updated));
+    entries.sort_by(|a, b| b.updated.cmp(&a.updated));
 
-    let high_water = results.iter().filter_map(|d| d.high_water).max();
+    let high_water = results.iter().filter_map(|d| d.high_water.clone()).max();
 
     Ok(FeedDelta {
         entries,
@@ -518,6 +585,132 @@ mod tests {
     }
 
     #[test]
+    fn rfc3339_offset_round_trip_through_display_neutral_format() {
+        // `ZonedDateTime`'s `Display` emits RFC 9557 with a bracketed zone
+        // (e.g. `...-04:00[-04:00]`); the CLI contract requires the
+        // bracket-free form produced here to parse back identically —
+        // same instant AND same offset.
+        for (raw, expected) in [
+            ("2024-06-15T10:30:00-04:00", "2024-06-15T10:30:00-04:00"),
+            ("2026-03-13T17:30:01-04:00", "2026-03-13T17:30:01-04:00"),
+            ("2026-01-15T13:45:00+00:00", "2026-01-15T13:45:00+00:00"),
+            (
+                "2024-06-15T10:30:00.123456-04:00",
+                "2024-06-15T10:30:00.123456-04:00",
+            ),
+            ("2024-06-15T10:30:00Z", "2024-06-15T10:30:00+00:00"),
+        ] {
+            let parsed = parse_rfc3339_offset(raw).unwrap();
+            let formatted = format_rfc3339_offset(&parsed);
+            assert_eq!(formatted, expected);
+            assert!(
+                !formatted.contains('['),
+                "formatted output must not contain a bracketed zone: {formatted}"
+            );
+            let reparsed = parse_rfc3339_offset(&formatted).unwrap();
+            assert_eq!(reparsed, parsed);
+            assert_eq!(reparsed.timestamp(), parsed.timestamp());
+            assert_eq!(reparsed.offset(), parsed.offset());
+        }
+    }
+
+    #[test]
+    fn rfc3339_offset_accepts_lowercase_t_separator() {
+        let lower = parse_rfc3339_offset("2024-06-15t10:30:00-04:00").unwrap();
+        let upper = parse_rfc3339_offset("2024-06-15T10:30:00-04:00").unwrap();
+        assert_eq!(lower, upper);
+        assert_eq!(lower.offset(), upper.offset());
+    }
+
+    #[test]
+    fn rfc3339_offset_accepts_lowercase_t_with_zulu() {
+        // Lowercase `t` and `Z` combined: the `t` normalization must run
+        // before the `Z` branch, not after it.
+        for raw in ["2024-06-15t10:30:00Z", "2024-06-15t10:30:00z"] {
+            let parsed = parse_rfc3339_offset(raw).unwrap();
+            assert_eq!(format_rfc3339_offset(&parsed), "2024-06-15T10:30:00+00:00");
+        }
+    }
+
+    #[test]
+    fn rfc3339_offset_accepts_display_bracketed_zones() {
+        // `ZonedDateTime`'s own `Display` output must round-trip when the
+        // annotation agrees with the numeric offset.
+        for (raw, expected_offset) in [
+            (
+                "2024-06-15T10:30:00-04:00[-04:00]",
+                "2024-06-15T10:30:00-04:00",
+            ),
+            (
+                "2024-06-15T10:30:00-04:00[America/New_York]",
+                "2024-06-15T10:30:00-04:00",
+            ),
+        ] {
+            let parsed = parse_rfc3339_offset(raw).unwrap();
+            assert_eq!(format_rfc3339_offset(&parsed), expected_offset);
+        }
+        // Display output of a parsed value parses back to the same instant.
+        let parsed = parse_rfc3339_offset("2024-06-15T10:30:00-04:00").unwrap();
+        let displayed = parsed.to_string();
+        assert!(
+            displayed.contains('['),
+            "precondition: Display emits brackets: {displayed}"
+        );
+        let reparsed = parse_rfc3339_offset(&displayed).unwrap();
+        assert_eq!(reparsed.timestamp(), parsed.timestamp());
+        assert_eq!(reparsed.offset(), parsed.offset());
+    }
+
+    #[test]
+    fn rfc3339_offset_rejects_conflicting_or_malformed_brackets() {
+        // Empty, garbage, or offset-conflicting annotations are rejected even
+        // though the offset-only prefix alone would parse.
+        for raw in [
+            "2024-06-15T10:30:00-04:00[]",
+            "2024-06-15T10:30:00-04:00[invalid]",
+            "2024-06-15T10:30:00-04:00[not_a_zone!@#]",
+            "2024-06-15T10:30:00-04:00[UTC]",
+            "2024-06-15T10:30:00-04:00[Europe/London]",
+            "2024-06-15T10:30:00-04:00[foo][bar]",
+        ] {
+            assert!(
+                parse_rfc3339_offset(raw).is_err(),
+                "expected rejection: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn rfc3339_offset_rejects_non_offset_forms() {
+        // No offset at all and space separators are outside the accepted
+        // offset-only grammar (plus an optional trailing `[...]`).
+        for raw in [
+            "2024-06-15T10:30:00",
+            "2024-06-15 10:30:00Z",
+            "not-a-timestamp",
+            "",
+        ] {
+            assert!(
+                parse_rfc3339_offset(raw).is_err(),
+                "expected rejection: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_instant_different_offset_compares_equal() {
+        // EDGAR emits `-04:00` while a `--since` mark may be `Z`. Ordering
+        // and equality must be instant-based so watermark boundaries neither
+        // duplicate nor skip entries.
+        let edgar = parse_rfc3339_offset("2026-03-13T18:00:00-04:00").unwrap();
+        let utc_mark = parse_rfc3339_offset("2026-03-13T22:00:00Z").unwrap();
+        assert_eq!(edgar, utc_mark);
+        assert!(!(edgar > utc_mark));
+        assert!(!(edgar < utc_mark));
+        assert!(edgar <= utc_mark);
+    }
+
+    #[test]
     fn parse_empty_feed_returns_no_entries() {
         let xml = indoc! {r#"
             <?xml version="1.0" encoding="UTF-8"?>
@@ -543,13 +736,10 @@ mod tests {
         );
         assert!(e.cik.is_some());
         assert_eq!(e.cik.as_ref().unwrap().value, 320193);
-        assert_eq!(
-            e.filing_date,
-            Some(NaiveDate::from_ymd_opt(2024, 6, 15).unwrap())
-        );
+        assert_eq!(e.filing_date, Some(Date::new(2024, 6, 15).unwrap()));
         assert_eq!(
             e.updated,
-            DateTime::parse_from_rfc3339("2024-06-15T10:30:00-04:00").unwrap()
+            parse_rfc3339_offset("2024-06-15T10:30:00-04:00").unwrap()
         );
         assert_eq!(e.items, vec!["2.02", "9.01"]);
     }
@@ -577,10 +767,7 @@ mod tests {
         assert_eq!(e.accession_number, "0000320193-24-000001");
         // `filing_date` is parsed from the first text fragment ("Filed: 2024-06-15...") —
         // this confirms the early text node is captured.
-        assert_eq!(
-            e.filing_date,
-            Some(NaiveDate::from_ymd_opt(2024, 6, 15).unwrap())
-        );
+        assert_eq!(e.filing_date, Some(Date::new(2024, 6, 15).unwrap()));
         // `items` are parsed from the later fragments ("Item 2.02:...", "Item 9.01:...") —
         // this confirms the text nodes after <br/> are also accumulated.
         assert_eq!(e.items, vec!["2.02", "9.01"]);

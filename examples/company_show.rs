@@ -13,7 +13,6 @@
 //! cargo run --example company_show -- SPY
 //! ```
 
-use chrono::Datelike;
 use clap::Parser;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::models::TickerSymbol;
@@ -126,7 +125,7 @@ async fn fetch_profile_display(
     let sector = profile.sector().unwrap_or("n/a").to_string();
     let fiscal_year_end = profile
         .fiscal_year_end_date()
-        .map(|d| format!("{} {}", d.format("%b"), d.day()))
+        .map(|d| format!("{} {}", d.strftime("%b"), d.day()))
         .unwrap_or_else(|| "n/a".to_string());
 
     Ok(CompanyProfileDisplay {

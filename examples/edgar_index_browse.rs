@@ -40,11 +40,12 @@
 //! # ALL 10-K filings this quarter (no row limit):
 //! cargo run --example edgar_index_browse -- --form 10-K --top 0
 //! ```
-use chrono::{Datelike, Local};
 use clap::Parser;
+use jiff::Timestamp;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::models::MasterIndexEntry;
 use sec_fetcher::network::{SecClient, fetch_edgar_master_index};
+use sec_fetcher::utils::eastern_time_zone;
 use std::error::Error;
 use std::fmt;
 
@@ -94,9 +95,14 @@ impl<'a> fmt::Display for IndexEntryRow<'a> {
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
-    let today = Local::now().date_naive();
+    // Default to the current SEC quarter (US Eastern time).
+    let today = Timestamp::now()
+        .to_zoned_datetime(eastern_time_zone())
+        .date();
     let year = args.year.unwrap_or(today.year() as u16);
-    let quarter = args.quarter.unwrap_or(((today.month0() / 3) + 1) as u8);
+    let quarter = args
+        .quarter
+        .unwrap_or((((today.month() - 1) / 3) + 1) as u8);
 
     if !(1..=4).contains(&quarter) {
         eprintln!("Error: --quarter must be 1–4");
