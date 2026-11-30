@@ -39,7 +39,7 @@
 use clap::Parser;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::enums::FormType;
-use sec_fetcher::network::SecClient;
+use sec_fetcher::network::{SecClient, format_rfc3339_offset, parse_rfc3339_offset};
 use sec_fetcher::ops::get_ipo_feed_entries;
 use std::error::Error;
 
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let since = match &args.since {
         None => None,
-        Some(s) => match chrono::DateTime::parse_from_rfc3339(s) {
+        Some(s) => match parse_rfc3339_offset(s) {
             Ok(dt) => Some(dt),
             Err(_) => {
                 eprintln!("Invalid --since timestamp: '{}'", s);
@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .join(", ")
     );
     if let Some(s) = &since {
-        eprintln!("Delta mode — filings after: {}", s.to_rfc3339());
+        eprintln!("Delta mode — filings after: {}", format_rfc3339_offset(s));
     }
 
     // Fetch from the EDGAR feed, exact-match filter, and deduplicate in ops.
@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if entries.is_empty() {
         println!("No IPO registration filings found in the scanned range.");
         if let Some(hw) = high_water {
-            eprintln!("High-water mark: {}", hw.to_rfc3339());
+            eprintln!("High-water mark: {}", format_rfc3339_offset(&hw));
         }
         return Ok(());
     }
@@ -122,7 +122,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let filed = entry
             .filing_date
             .map(|d| d.to_string())
-            .unwrap_or_else(|| entry.updated.date_naive().to_string());
+            .unwrap_or_else(|| entry.updated.date().to_string());
 
         let cik = entry
             .cik
@@ -149,7 +149,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         eprintln!();
         eprintln!(
             "Next run — use --since \"{}\" to see only newer filings.",
-            hw.to_rfc3339()
+            format_rfc3339_offset(&hw)
         );
     }
 

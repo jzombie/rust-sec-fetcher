@@ -28,7 +28,7 @@
 //! If any fixture file is missing, the test panics with a clear message
 //! directing the developer to run the fixture refresh binary.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sec_fetcher::parsers::parse_13f_xml;
@@ -45,7 +45,7 @@ fn load_xml_fixture(name: &str) -> String {
 const AAPL_CUSIP: &str = "037833100";
 
 /// Returns AAPL's price-per-share implied by the holding's normalized value_usd and shares.
-fn aapl_price_per_share(xml: &str, filing_date: NaiveDate) -> Decimal {
+fn aapl_price_per_share(xml: &str, filing_date: Date) -> Decimal {
     let holdings = parse_13f_xml(xml, Some(filing_date)).expect("parse failed");
     let aapl = holdings
         .iter()
@@ -63,7 +63,7 @@ fn ancient_aapl_price_per_share_is_plausible() {
     // → after ×1000: value_usd = $95,634,000 for 692,000 shares → ~$138/sh.
     // AAPL traded ~$138–150 in Q3-2022 — so [120, 175] is a generous sanity band.
     let xml = load_xml_fixture("BRK_B_13f_ancient.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2022, 11, 14).unwrap();
+    let filing_date = Date::new(2022, 11, 14).unwrap();
     let price = aapl_price_per_share(&xml, filing_date);
     assert!(
         price > dec!(120) && price < dec!(175),
@@ -76,7 +76,7 @@ fn ancient_aapl_price_per_share_is_plausible() {
 #[test]
 fn ancient_weight_pct_sums_to_100() {
     let xml = load_xml_fixture("BRK_B_13f_ancient.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2022, 11, 14).unwrap();
+    let filing_date = Date::new(2022, 11, 14).unwrap();
     let holdings = parse_13f_xml(&xml, Some(filing_date)).unwrap();
     let sum: Decimal = holdings.iter().map(|h| h.weight_pct.value()).sum();
     // Rounding at 4 dp across many positions means sum might be off by a few
@@ -95,7 +95,7 @@ fn ancient_weight_pct_is_normalized_pct_type() {
     // be ~1000× too small and weight_pct would still be valid — but the
     // price-per-share test above would catch that separately.
     let xml = load_xml_fixture("BRK_B_13f_ancient.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2022, 11, 14).unwrap();
+    let filing_date = Date::new(2022, 11, 14).unwrap();
     let holdings = parse_13f_xml(&xml, Some(filing_date)).unwrap();
     assert!(!holdings.is_empty(), "expected at least one holding");
     for h in &holdings {
@@ -119,7 +119,7 @@ fn transition_aapl_price_per_share_is_plausible() {
     // → value_usd = $133,289,470 for 1,025,856 shares → ~$130/sh.
     // AAPL traded ~$125–140 in Q4-2022 — so [110, 165] is a sensible band.
     let xml = load_xml_fixture("BRK_B_13f_transition.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2023, 2, 14).unwrap();
+    let filing_date = Date::new(2023, 2, 14).unwrap();
     let price = aapl_price_per_share(&xml, filing_date);
     assert!(
         price > dec!(110) && price < dec!(165),
@@ -132,7 +132,7 @@ fn transition_aapl_price_per_share_is_plausible() {
 #[test]
 fn transition_weight_pct_sums_to_100() {
     let xml = load_xml_fixture("BRK_B_13f_transition.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2023, 2, 14).unwrap();
+    let filing_date = Date::new(2023, 2, 14).unwrap();
     let holdings = parse_13f_xml(&xml, Some(filing_date)).unwrap();
     let sum: Decimal = holdings.iter().map(|h| h.weight_pct.value()).sum();
     assert!(
@@ -153,8 +153,8 @@ fn era_crossover_produces_different_value_usd_for_same_raw() {
     //   (This proves the routing is not a no-op.)
     let xml = load_xml_fixture("BRK_B_13f_ancient.xml");
 
-    let ancient_date = NaiveDate::from_ymd_opt(2022, 11, 14).unwrap();
-    let modern_date = NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+    let ancient_date = Date::new(2022, 11, 14).unwrap();
+    let modern_date = Date::new(2023, 1, 1).unwrap();
 
     let holdings_ancient = parse_13f_xml(&xml, Some(ancient_date)).unwrap();
     let holdings_modern = parse_13f_xml(&xml, Some(modern_date)).unwrap();
@@ -185,7 +185,7 @@ fn modern_aapl_price_per_share_is_plausible() {
     // BRK-B Q4-2025 (0001193125-26-054580, filed 2026-02-17).
     // <value> is actual USD.  AAPL traded ~$230–260 in Q4-2025.
     let xml = load_xml_fixture("BRK_B_13f_modern.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2026, 2, 17).unwrap();
+    let filing_date = Date::new(2026, 2, 17).unwrap();
 
     let holdings = parse_13f_xml(&xml, Some(filing_date)).unwrap();
     let aapl = holdings
@@ -203,7 +203,7 @@ fn modern_aapl_price_per_share_is_plausible() {
 #[test]
 fn modern_weight_pct_sums_to_100() {
     let xml = load_xml_fixture("BRK_B_13f_modern.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2026, 2, 17).unwrap();
+    let filing_date = Date::new(2026, 2, 17).unwrap();
     let holdings = parse_13f_xml(&xml, Some(filing_date)).unwrap();
     assert!(
         !holdings.is_empty(),
@@ -225,7 +225,7 @@ fn modern_holdings_have_large_value_usd() {
     // ×1000 were INCORRECTLY applied to modern data, values would be trillion-scale.
     // Check that no single position exceeds $1 trillion (a clear sign of ×1000 misfire).
     let xml = load_xml_fixture("BRK_B_13f_modern.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2026, 2, 17).unwrap();
+    let filing_date = Date::new(2026, 2, 17).unwrap();
     let holdings = parse_13f_xml(&xml, Some(filing_date)).unwrap();
     for h in &holdings {
         assert!(

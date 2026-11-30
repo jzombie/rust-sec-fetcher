@@ -9,7 +9,7 @@
 //     March 2026 snapshot: 1000 recent filings
 //     Includes S-3 (2024-10-15)
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use sec_fetcher::models::{Cik, CikSubmission};
 use sec_fetcher::parsers::parse_cik_submissions_json;
 
@@ -64,7 +64,7 @@ fn s1_initial_filing_date_and_accession() {
     let subs = reddit_submissions();
     let s1: Vec<_> = CikSubmission::by_form(&subs, "S-1");
     assert_eq!(s1.len(), 1);
-    assert_eq!(s1[0].filing_date, NaiveDate::from_ymd_opt(2024, 2, 22));
+    assert_eq!(s1[0].filing_date, Date::new(2024, 2, 22).ok());
     assert_eq!(s1[0].accession_number.to_string(), "0001628280-24-006294");
     assert_eq!(s1[0].primary_document.as_os_str(), "reddits-1q423.htm");
 }
@@ -75,10 +75,7 @@ fn s1_has_three_amendments() {
     let amendments: Vec<_> = CikSubmission::by_form(&subs, "S-1/A");
     assert_eq!(amendments.len(), 3);
     // Most recent amendment first
-    assert_eq!(
-        amendments[0].filing_date,
-        NaiveDate::from_ymd_opt(2024, 3, 19)
-    );
+    assert_eq!(amendments[0].filing_date, Date::new(2024, 3, 19).ok());
     assert_eq!(
         amendments[0].accession_number.to_string(),
         "0001628280-24-011789"
@@ -98,7 +95,7 @@ fn s1_combined_newest_amendment_precedes_initial() {
     assert_eq!(combined.last().unwrap().form, "S-1");
     assert_eq!(
         combined.last().unwrap().filing_date,
-        NaiveDate::from_ymd_opt(2024, 2, 22)
+        Date::new(2024, 2, 22).ok()
     );
 }
 
@@ -117,7 +114,7 @@ fn s3_filing_date_and_accession() {
     let subs = boeing_submissions();
     let s3: Vec<_> = CikSubmission::by_form(&subs, "S-3");
     assert_eq!(s3.len(), 1);
-    assert_eq!(s3[0].filing_date, NaiveDate::from_ymd_opt(2024, 10, 15));
+    assert_eq!(s3[0].filing_date, Date::new(2024, 10, 15).ok());
     assert_eq!(s3[0].accession_number.to_string(), "0001193125-24-237177");
     assert_eq!(s3[0].primary_document.as_os_str(), "d871346ds3.htm");
 }
@@ -136,7 +133,7 @@ fn def14a_filing_date_and_accession() {
     let subs = reddit_submissions();
     let proxies: Vec<_> = CikSubmission::by_form(&subs, "DEF 14A");
     assert_eq!(proxies.len(), 1);
-    assert_eq!(proxies[0].filing_date, NaiveDate::from_ymd_opt(2025, 4, 28));
+    assert_eq!(proxies[0].filing_date, Date::new(2025, 4, 28).ok());
     assert_eq!(
         proxies[0].accession_number.to_string(),
         "0001713445-25-000092"
@@ -158,7 +155,7 @@ fn sc13d_initial_filing_date_and_accession() {
     let subs = reddit_submissions();
     let filings: Vec<_> = CikSubmission::by_form(&subs, "SC 13D");
     assert_eq!(filings.len(), 1);
-    assert_eq!(filings[0].filing_date, NaiveDate::from_ymd_opt(2024, 5, 3));
+    assert_eq!(filings[0].filing_date, Date::new(2024, 5, 3).ok());
     assert_eq!(
         filings[0].accession_number.to_string(),
         "0001193125-24-130868"
@@ -171,10 +168,7 @@ fn sc13d_amendment_date_and_accession() {
     let subs = reddit_submissions();
     let amendments: Vec<_> = CikSubmission::by_form(&subs, "SC 13D/A");
     assert_eq!(amendments.len(), 1);
-    assert_eq!(
-        amendments[0].filing_date,
-        NaiveDate::from_ymd_opt(2024, 8, 22)
-    );
+    assert_eq!(amendments[0].filing_date, Date::new(2024, 8, 22).ok());
     assert_eq!(
         amendments[0].accession_number.to_string(),
         "0001193125-24-205536"

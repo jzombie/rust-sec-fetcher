@@ -1,5 +1,5 @@
 /// Unit tests for [`sec_fetcher::models::Form4Transaction::code_description`].
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal_macros::dec;
 use sec_fetcher::models::Form4Transaction;
 
@@ -11,9 +11,9 @@ fn txn(code: &str) -> Form4Transaction {
         is_officer: true,
         officer_title: Some("CEO".to_string()),
         is_ten_pct_owner: false,
-        filing_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+        filing_date: Some(Date::new(2024, 1, 1).unwrap()),
         security_title: "Common Stock".to_string(),
-        transaction_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+        transaction_date: Some(Date::new(2024, 1, 1).unwrap()),
         transaction_code: code.to_string(),
         shares: dec!(1000),
         price_per_share: Some(dec!(150.00)),

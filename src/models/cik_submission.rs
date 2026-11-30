@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::enums::{FormType, Url};
 use crate::models::{AccessionNumber, Cik};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 #[derive(Clone, Debug)]
 pub struct CikSubmission {
@@ -19,7 +19,7 @@ pub struct CikSubmission {
     // TODO: Use FormType instead of String for stronger typing.
     pub form: String,
     pub primary_document: PathBuf,
-    pub filing_date: Option<NaiveDate>,
+    pub filing_date: Option<Date>,
     /// SEC 8-K item tags reported with this filing, e.g. `["2.02", "9.01"]`.
     /// Empty for non-8-K forms. Item 9.01 ("Financial Statements and Exhibits")
     /// is present on nearly every 8-K and is not meaningful for routing.
@@ -220,7 +220,6 @@ impl CikSubmission {
 mod tests {
     use super::*;
     use crate::models::{AccessionNumber, Cik};
-    use chrono::Datelike;
 
     fn sub(form: &str, year: i32) -> CikSubmission {
         CikSubmission {
@@ -229,7 +228,7 @@ mod tests {
             accession_number: AccessionNumber::from_str("0001234567-23-000001").unwrap(),
             form: form.to_string(),
             primary_document: PathBuf::new(),
-            filing_date: chrono::NaiveDate::from_ymd_opt(year, 1, 1),
+            filing_date: Date::new(year as i16, 1, 1).ok(),
             items: vec![],
         }
     }
@@ -259,7 +258,7 @@ mod tests {
         // Newest-first ordering: 2024 10-Q is before 2023 10-K
         let subs = vec![sub("10-Q", 2024), sub("10-K", 2023), sub("10-K", 2022)];
         let result = CikSubmission::most_recent_by_form(&subs, &["10-K", "10-K405"]);
-        assert_eq!(result.unwrap().filing_date.unwrap().year(), 2023);
+        assert_eq!(result.unwrap().filing_date.unwrap().year() as i32, 2023);
     }
 
     #[test]
@@ -291,7 +290,7 @@ mod tests {
                 .unwrap()
                 .filing_date
                 .unwrap()
-                .year(),
+                .year() as i32,
             2024
         );
     }
@@ -308,7 +307,7 @@ mod tests {
             accession_number: AccessionNumber::from_str("0000320193-24-000001").unwrap(),
             form: form.to_string(),
             primary_document: PathBuf::from(primary_doc),
-            filing_date: chrono::NaiveDate::from_ymd_opt(2024, 6, 15),
+            filing_date: Date::new(2024, 6, 15).ok(),
             items: items.into_iter().map(|s| s.to_string()).collect(),
         }
     }

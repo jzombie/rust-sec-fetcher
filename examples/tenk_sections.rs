@@ -17,7 +17,6 @@
 //! cargo run --example tenk_sections -- COST --section all > cost_10k.txt
 //! ```
 
-use chrono::Datelike;
 use clap::Parser;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::models::TickerSymbol;
@@ -91,7 +90,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let filings = fetch_10k_filings(&client, cik).await?;
         let filing = filings
             .iter()
-            .find(|f| f.filing_date.map(|d| d.year() == year).unwrap_or(false))
+            .find(|f| {
+                f.filing_date
+                    .map(|d| d.year() as i32 == year)
+                    .unwrap_or(false)
+            })
             .ok_or_else(|| format!("No 10-K filing found for {} in year {}", ticker, year))?;
         let date = filing
             .filing_date

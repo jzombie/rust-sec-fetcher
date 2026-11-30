@@ -799,10 +799,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link",
 ]
 
@@ -2365,6 +2363,7 @@ checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
  "jiff-core 1.0.2",
  "jiff-static 1.0.3",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -4693,13 +4692,12 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sec-fetcher"
-version = "0.6.1-alpha"
+version = "0.7.0-alpha"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "bitcode",
  "bytes",
- "chrono",
  "clap",
  "config",
  "csv",
@@ -4713,6 +4711,7 @@ dependencies = [
  "indexmap 2.14.2",
  "indoc",
  "itertools 0.15.0",
+ "jiff 1.0.3",
  "keyring",
  "merge",
  "mockito",
@@ -4743,11 +4742,11 @@ dependencies = [
 
 [[package]]
 name = "sec-fetcher-shared"
-version = "0.6.1-alpha"
+version = "0.7.0-alpha"
 
 [[package]]
 name = "sec-fetcher-tenk-parser-audit"
-version = "0.6.1-alpha"
+version = "0.7.0-alpha"
 dependencies = [
  "clap",
  "csv",
@@ -4760,11 +4759,11 @@ dependencies = [
 
 [[package]]
 name = "sec-fetcher-test-fixtures"
-version = "0.6.1-alpha"
+version = "0.7.0-alpha"
 dependencies = [
- "chrono",
  "flate2",
  "indoc",
+ "jiff 1.0.3",
  "polars",
  "reqwest 0.13.5",
  "rust_decimal",

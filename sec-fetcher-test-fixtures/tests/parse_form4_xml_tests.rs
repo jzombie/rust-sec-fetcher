@@ -11,8 +11,8 @@
 //!
 //! Run `cargo run --bin refresh-test-fixtures` to recreate the fixture file.
 
-use chrono::NaiveDate;
 use indoc::indoc;
+use jiff::civil::Date;
 use rust_decimal_macros::dec;
 use sec_fetcher::models::Form4Transaction;
 use sec_fetcher::parsers::parse_form4_xml;
@@ -29,7 +29,7 @@ fn load_text_fixture(name: &str) -> String {
 
 fn levinson_form4() -> Vec<Form4Transaction> {
     let xml = load_text_fixture("AAPL_form4_levinson.xml");
-    let filing_date = NaiveDate::from_ymd_opt(2026, 2, 26).unwrap();
+    let filing_date = Date::new(2026, 2, 26).unwrap();
     parse_form4_xml(&xml, Some(filing_date)).unwrap()
 }
 
@@ -44,11 +44,11 @@ fn levinson_sorted_newest_first() {
     // G (gift, nonDerivative) was 2026-02-26; RSU grant (derivative) was 2026-02-24.
     assert_eq!(
         txns[0].transaction_date,
-        Some(NaiveDate::from_ymd_opt(2026, 2, 26).unwrap())
+        Some(Date::new(2026, 2, 26).unwrap())
     );
     assert_eq!(
         txns[1].transaction_date,
-        Some(NaiveDate::from_ymd_opt(2026, 2, 24).unwrap())
+        Some(Date::new(2026, 2, 24).unwrap())
     );
     assert!(
         txns[0].transaction_date > txns[1].transaction_date,
@@ -128,7 +128,7 @@ fn levinson_derivative_row_fields_exact() {
 
 #[test]
 fn levinson_filing_date_propagated_to_both_rows() {
-    let expected = NaiveDate::from_ymd_opt(2026, 2, 26).unwrap();
+    let expected = Date::new(2026, 2, 26).unwrap();
     for txn in &levinson_form4() {
         assert_eq!(txn.filing_date, Some(expected));
     }

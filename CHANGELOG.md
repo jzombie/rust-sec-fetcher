@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0-alpha] - 2026-11-30
+
+### Changed
+
+- **Breaking:** replace `chrono` with `jiff 1.0` across all public models,
+  parsers, normalizers, and network APIs. `chrono::NaiveDate` becomes
+  `jiff::civil::Date`; `chrono::DateTime<FixedOffset>` becomes
+  `jiff::ZonedDateTime`; `THIRTEENF_THOUSANDS_ERA_CUTOFF` is now a
+  `Date` constant instead of an `(i32, u32, u32)` tuple. Downstream code
+  constructing or matching on these types must migrate.
+- Fix delta-polling CLI round-trip: printed high-water marks use explicit
+  offset-only RFC 3339 (`format_rfc3339_offset`) instead of `Display`,
+  so `--since` values parse back cleanly.
+- Anchor SEC calendar reads (`updated_as_dateb`, dataset year probing,
+  quarter inference) to `America/New_York`/UTC instead of host-local time.
+- Remove the `chrono` direct dependency; it remains only transitively via
+  `polars`/`arrow`.
+- Align workspace dependency floors with the resolved lockfile
+  (`arrow`/`parquet` 60.2.0, `clap` 4.6.10) and route the test-fixtures
+  `reqwest`/`serde_json` through `[workspace.dependencies]` (no resolved-version change).
+
 ## [0.6.1-alpha] - 2026-11-30
 
 ### Changed

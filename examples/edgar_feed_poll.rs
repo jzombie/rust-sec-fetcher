@@ -42,11 +42,14 @@
 //! - `"13F-HR"`  — quarterly institutional holdings
 //! - `"SC 13G"`  — passive ownership crossing 5%
 //! - `"SC 13D"`  — active ownership crossing 5%
-use chrono::DateTime;
 use clap::Parser;
+use jiff::ZonedDateTime;
 use sec_fetcher::config::ConfigManager;
 use sec_fetcher::models::FeedEntry;
-use sec_fetcher::network::{EDGAR_PAGE_SIZE, SecClient, fetch_edgar_feeds_since};
+use sec_fetcher::network::{
+    EDGAR_PAGE_SIZE, SecClient, fetch_edgar_feeds_since, format_rfc3339_offset,
+    parse_rfc3339_offset,
+};
 use std::error::Error;
 use std::fmt;
 
@@ -116,9 +119,9 @@ impl<'a> fmt::Display for FeedEntryRow<'a> {
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
-    let since: Option<DateTime<chrono::FixedOffset>> = match &args.since {
+    let since: Option<ZonedDateTime> = match &args.since {
         None => None,
-        Some(s) => match DateTime::parse_from_rfc3339(s) {
+        Some(s) => match parse_rfc3339_offset(s) {
             Ok(dt) => Some(dt),
             Err(_) => {
                 eprintln!("Invalid --since timestamp: '{}'", s);
@@ -144,8 +147,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let config_manager = ConfigManager::load()?;
     let client = SecClient::from_config_manager(&config_manager)?;
 
-    if let Some(s) = since {
-        eprintln!("Delta mode — entries filed after: {}", s.to_rfc3339());
+    if let Some(s) = &since {
+        eprintln!(
+            "Delta mode — entries filed after: {}",
+            format_rfc3339_offset(s)
+        );
     }
 
     let types: Vec<&str> = if type_filter.is_empty() {
@@ -154,7 +160,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         type_filter.clone()
     };
 
-    let delta = fetch_edgar_feeds_since(&client, &types, since, max_pages).await?;
+    let delta = fetch_edgar_feeds_since(&client, &types, since.clone(), max_pages).await?;
     let all_entries = &delta.entries;
     let new_high_water = delta.high_water;
 
@@ -197,17 +203,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         );
     }
 
-    if let Some(since_val) = since {
+    if let Some(since_val) = &since {
         if all_entries.is_empty() {
             eprintln!(
                 "No new filing(s) since {}. Mark unchanged.",
-                since_val.to_rfc3339()
+                format_rfc3339_offset(since_val)
             );
         } else {
             eprintln!(
                 "Delta complete: {} new filing(s) since {}.",
                 all_entries.len(),
-                since_val.to_rfc3339()
+                format_rfc3339_offset(since_val)
             );
         }
     }
@@ -220,7 +226,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         } else {
             format!("--filter \"{}\" ", args.filter)
         };
-        let mark_str = mark.to_rfc3339();
+        let mark_str = format_rfc3339_offset(&mark);
         eprintln!();
         eprintln!("┌─ Next delta poll ──────────────────────────────────────────────────");
         eprintln!("│  {}", mark_str);

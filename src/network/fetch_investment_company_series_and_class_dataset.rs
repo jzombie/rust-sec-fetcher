@@ -2,7 +2,7 @@ use crate::enums::{CacheNamespacePrefix, Url};
 use crate::models::InvestmentCompany;
 use crate::network::SecClient;
 use crate::parsers::parse_investment_companies_csv;
-use chrono::{Datelike, Utc};
+use jiff::{Timestamp, tz::TimeZone};
 use simd_r_drive::utils::NamespaceHasher;
 use simd_r_drive_extensions::StorageCacheExt;
 use std::error::Error;
@@ -50,7 +50,10 @@ pub async fn fetch_investment_company_series_and_class_dataset(
     let (mut year, is_cached_year) =
         match preprocessor_cache.read_with_ttl::<usize>(&namespaced_query) {
             Ok(Some(year)) => (year, true),
-            _ => (Utc::now().year() as usize, false),
+            _ => (
+                Timestamp::now().to_zoned_datetime(TimeZone::UTC).year() as usize,
+                false,
+            ),
         };
 
     let mut result = None;

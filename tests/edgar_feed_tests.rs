@@ -1,8 +1,10 @@
-use chrono::DateTime;
 use indoc::formatdoc;
 use indoc::indoc;
+use jiff::ZonedDateTime;
 use sec_fetcher::models::FeedEntry;
-use sec_fetcher::network::{EDGAR_PAGE_SIZE, FeedDelta, parse_edgar_atom_feed};
+use sec_fetcher::network::{
+    EDGAR_PAGE_SIZE, FeedDelta, parse_edgar_atom_feed, parse_rfc3339_offset,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -40,10 +42,7 @@ fn make_feed(entries: &[(&str, &str)]) -> String {
 }
 
 /// Apply the same delta filter logic as `fetch_edgar_feed_since`.
-fn delta_filter(
-    entries: Vec<FeedEntry>,
-    since: Option<DateTime<chrono::FixedOffset>>,
-) -> Vec<FeedEntry> {
+fn delta_filter(entries: Vec<FeedEntry>, since: Option<ZonedDateTime>) -> Vec<FeedEntry> {
     match since {
         None => entries,
         Some(s) => entries.into_iter().take_while(|e| e.updated > s).collect(),
@@ -77,7 +76,7 @@ fn parse_single_entry() {
     assert_eq!(entries.len(), 1);
     assert_eq!(
         entries[0].updated,
-        DateTime::parse_from_rfc3339("2026-03-13T17:30:01-04:00").unwrap()
+        parse_rfc3339_offset("2026-03-13T17:30:01-04:00").unwrap()
     );
     assert_eq!(entries[0].accession_number, "0001104659-26-027766");
     assert_eq!(entries[0].form_type, "8-K");
@@ -124,11 +123,11 @@ fn parse_multiple_entries_newest_first() {
     // Parser preserves the order given in the XML (EDGAR sends newest-first)
     assert_eq!(
         entries[0].updated,
-        DateTime::parse_from_rfc3339("2026-03-13T18:00:00-04:00").unwrap()
+        parse_rfc3339_offset("2026-03-13T18:00:00-04:00").unwrap()
     );
     assert_eq!(
         entries[2].updated,
-        DateTime::parse_from_rfc3339("2026-03-13T17:00:00-04:00").unwrap()
+        parse_rfc3339_offset("2026-03-13T17:00:00-04:00").unwrap()
     );
 }
 
@@ -156,12 +155,12 @@ fn delta_filter_excludes_entries_at_or_before_mark() {
     ]);
     let entries = parse_edgar_atom_feed(&xml).unwrap();
     // Mark is the second entry's timestamp; only the first should pass.
-    let since = DateTime::parse_from_rfc3339("2026-03-13T17:30:00-04:00").unwrap();
+    let since = parse_rfc3339_offset("2026-03-13T17:30:00-04:00").unwrap();
     let delta = delta_filter(entries, Some(since));
     assert_eq!(delta.len(), 1);
     assert_eq!(
         delta[0].updated,
-        DateTime::parse_from_rfc3339("2026-03-13T18:00:00-04:00").unwrap()
+        parse_rfc3339_offset("2026-03-13T18:00:00-04:00").unwrap()
     );
 }
 
@@ -172,7 +171,7 @@ fn delta_filter_all_new_returns_all() {
         ("2026-03-13T17:00:00-04:00", "0001000000-26-000001"),
     ]);
     let entries = parse_edgar_atom_feed(&xml).unwrap();
-    let since = DateTime::parse_from_rfc3339("2026-03-13T16:00:00-04:00").unwrap();
+    let since = parse_rfc3339_offset("2026-03-13T16:00:00-04:00").unwrap();
     let delta = delta_filter(entries, Some(since));
     assert_eq!(delta.len(), 2);
 }
@@ -185,7 +184,7 @@ fn delta_filter_nothing_new_returns_empty() {
     ]);
     let entries = parse_edgar_atom_feed(&xml).unwrap();
     // Mark is at or after every entry
-    let since = DateTime::parse_from_rfc3339("2026-03-13T18:00:00-04:00").unwrap();
+    let since = parse_rfc3339_offset("2026-03-13T18:00:00-04:00").unwrap();
     let delta = delta_filter(entries, Some(since));
     assert!(delta.is_empty());
 }
@@ -210,13 +209,13 @@ fn feed_delta_high_water_is_newest_entry() {
         ("2026-03-13T17:00:00-04:00", "0001000000-26-000001"),
     ]);
     let entries = parse_edgar_atom_feed(&xml).unwrap();
-    let high_water = entries.first().map(|e| e.updated);
+    let high_water = entries.first().map(|e| e.updated.clone());
     let delta = FeedDelta {
         entries,
         high_water,
     };
     assert_eq!(
         delta.high_water,
-        Some(DateTime::parse_from_rfc3339("2026-03-13T18:00:00-04:00").unwrap())
+        Some(parse_rfc3339_offset("2026-03-13T18:00:00-04:00").unwrap())
     );
 }

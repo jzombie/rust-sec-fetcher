@@ -1,7 +1,7 @@
 use crate::enums::FormType;
 use crate::models::{Cik, CikSubmission, FeedEntry};
 use crate::network::{SecClient, fetch_edgar_feeds_since, fetch_filings};
-use chrono::{DateTime, FixedOffset};
+use jiff::ZonedDateTime;
 use std::collections::HashSet;
 use std::error::Error;
 
@@ -83,9 +83,9 @@ pub async fn get_ipo_registration_filings(
 pub async fn get_ipo_feed_entries(
     client: &SecClient,
     form_types: &[FormType],
-    since: Option<DateTime<FixedOffset>>,
+    since: Option<ZonedDateTime>,
     max_pages: usize,
-) -> Result<(Vec<FeedEntry>, Option<DateTime<FixedOffset>>), Box<dyn Error>> {
+) -> Result<(Vec<FeedEntry>, Option<ZonedDateTime>), Box<dyn Error>> {
     let ft_strs: Vec<&str> = form_types.iter().map(|ft| ft.as_edgar_str()).collect();
     let delta = fetch_edgar_feeds_since(client, &ft_strs, since, max_pages).await?;
     let high_water = delta.high_water;

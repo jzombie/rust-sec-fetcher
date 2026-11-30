@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::models::MasterIndexEntry;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use std::error::Error;
 
 /// Parses the body of an EDGAR full-index `master.idx` file into a
@@ -38,7 +38,7 @@ pub fn parse_master_idx(text: &str) -> Result<Vec<MasterIndexEntry>, Box<dyn Err
             continue;
         }
 
-        let date_filed = match NaiveDate::parse_from_str(parts[3].trim(), "%Y-%m-%d") {
+        let date_filed = match parts[3].trim().parse::<Date>() {
             Ok(d) => d,
             Err(_) => continue,
         };

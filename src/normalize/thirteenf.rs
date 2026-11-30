@@ -50,7 +50,7 @@
 //! requires `filing_date` so callers are forced to thread the date through —
 //! this makes it impossible to silently skip the conversion.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
@@ -69,7 +69,7 @@ use super::pct::Pct;
 ///
 /// If you need to update this constant, cite a specific EDGAR filing accession
 /// number and a price-per-share sanity check in the module-level doc above.
-pub const THIRTEENF_THOUSANDS_ERA_CUTOFF: (i32, u32, u32) = (2023, 1, 1);
+pub const THIRTEENF_THOUSANDS_ERA_CUTOFF: Date = Date::constant(2023, 1, 1);
 
 /// Returns `true` if a 13F-HR filing encodes `<value>` in **thousands of USD**.
 ///
@@ -82,30 +82,23 @@ pub const THIRTEENF_THOUSANDS_ERA_CUTOFF: (i32, u32, u32) = (2023, 1, 1);
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::Date;
 /// use sec_fetcher::normalize::is_13f_thousands_era;
 ///
 /// // 2022-11-14 (last observed thousands-era filing) → thousands
-/// let ancient = NaiveDate::from_ymd_opt(2022, 11, 14).unwrap();
+/// let ancient = Date::new(2022, 11, 14).unwrap();
 /// assert!(is_13f_thousands_era(Some(ancient)));
 ///
 /// // 2023-02-14 (first observed actual-USD filing) → actual dollars
-/// let modern = NaiveDate::from_ymd_opt(2023, 2, 14).unwrap();
+/// let modern = Date::new(2023, 2, 14).unwrap();
 /// assert!(!is_13f_thousands_era(Some(modern)));
 ///
 /// // Unknown date → assume modern (safer direction)
 /// assert!(!is_13f_thousands_era(None));
 /// ```
-pub fn is_13f_thousands_era(filing_date: Option<NaiveDate>) -> bool {
-    let cutoff = NaiveDate::from_ymd_opt(
-        THIRTEENF_THOUSANDS_ERA_CUTOFF.0,
-        THIRTEENF_THOUSANDS_ERA_CUTOFF.1,
-        THIRTEENF_THOUSANDS_ERA_CUTOFF.2,
-    )
-    .expect("THIRTEENF_THOUSANDS_ERA_CUTOFF is a hardcoded valid date");
-
+pub fn is_13f_thousands_era(filing_date: Option<Date>) -> bool {
     match filing_date {
-        Some(d) => d < cutoff,
+        Some(d) => d < THIRTEENF_THOUSANDS_ERA_CUTOFF,
         // Unknown date: assume modern (actual USD).  1000× inflation is more
         // detectable than 1000× deflation — this is the safer failure mode.
         None => false,
@@ -129,19 +122,19 @@ pub fn is_13f_thousands_era(filing_date: Option<NaiveDate>) -> bool {
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::Date;
 /// use rust_decimal_macros::dec;
 /// use sec_fetcher::normalize::normalize_13f_value_usd;
 ///
 /// // Legacy era: raw value is in thousands → multiply by 1 000
-/// let ancient = NaiveDate::from_ymd_opt(2014, 2, 14).unwrap();
+/// let ancient = Date::new(2014, 2, 14).unwrap();
 /// assert_eq!(normalize_13f_value_usd(dec!(15000), Some(ancient)), dec!(15_000_000));
 ///
 /// // Modern era: raw value is already actual USD → pass through verbatim
-/// let modern = NaiveDate::from_ymd_opt(2026, 2, 17).unwrap();
+/// let modern = Date::new(2026, 2, 17).unwrap();
 /// assert_eq!(normalize_13f_value_usd(dec!(15_000_000), Some(modern)), dec!(15_000_000));
 /// ```
-pub fn normalize_13f_value_usd(raw: Decimal, filing_date: Option<NaiveDate>) -> Decimal {
+pub fn normalize_13f_value_usd(raw: Decimal, filing_date: Option<Date>) -> Decimal {
     if is_13f_thousands_era(filing_date) {
         raw * dec!(1000)
     } else {
@@ -186,11 +179,11 @@ pub fn compute_13f_weight_pct(value_usd: Decimal, total_usd: Decimal) -> Pct {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
     use rust_decimal_macros::dec;
 
-    fn date(y: i32, m: u32, d: u32) -> Option<NaiveDate> {
-        NaiveDate::from_ymd_opt(y, m, d)
+    fn date(y: i16, m: i8, d: i8) -> Option<Date> {
+        Date::new(y, m, d).ok()
     }
 
     // ── is_13f_thousands_era ─────────────────────────────────────────────────

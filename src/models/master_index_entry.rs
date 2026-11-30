@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::enums::{FormType, Url};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// One row from an EDGAR full-index `master.idx` file.
 ///
@@ -17,7 +17,7 @@ pub struct MasterIndexEntry {
     pub cik: String,
     pub company_name: String,
     pub form_type: String,
-    pub date_filed: NaiveDate,
+    pub date_filed: Date,
     /// Relative EDGAR archive path, e.g.
     /// `edgar/data/1000032/0001000032-24-000006-index.htm`.
     ///
@@ -42,14 +42,14 @@ impl MasterIndexEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
     fn make_entry() -> MasterIndexEntry {
         MasterIndexEntry {
             cik: "320193".to_string(),
             company_name: "APPLE INC".to_string(),
             form_type: "10-K".to_string(),
-            date_filed: NaiveDate::from_ymd_opt(2024, 11, 1).unwrap(),
+            date_filed: Date::new(2024, 11, 1).unwrap(),
             filename: PathBuf::from("edgar/data/320193/0000320193-24-000123-index.htm"),
         }
     }

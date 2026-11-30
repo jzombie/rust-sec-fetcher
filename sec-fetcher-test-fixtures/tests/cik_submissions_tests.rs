@@ -5,7 +5,7 @@
 // Assertions are anchored to known accession numbers, not positional indices,
 // so they remain correct as new filings are added to the live EDGAR feed.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use sec_fetcher::models::{Cik, CikSubmission};
 use sec_fetcher::parsers::parse_cik_submissions_json;
 
@@ -69,7 +69,7 @@ fn filing_date_parses_correctly() {
     let subs = aapl_submissions();
     // FY2025 10-K — real accession confirmed on EDGAR
     let ten_k = by_accession(&subs, "0000320193-25-000079");
-    assert_eq!(ten_k.filing_date, NaiveDate::from_ymd_opt(2025, 10, 31));
+    assert_eq!(ten_k.filing_date, Date::new(2025, 10, 31).ok());
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn most_recent_10k_is_fy2025() {
     // AAPL FY ends in September; FY2025 10-K filed 2025-10-31.
     let ten_k = CikSubmission::most_recent_10k(&subs).unwrap();
     assert_eq!(ten_k.accession_number.to_string(), "0000320193-25-000079");
-    assert_eq!(ten_k.filing_date, NaiveDate::from_ymd_opt(2025, 10, 31));
+    assert_eq!(ten_k.filing_date, Date::new(2025, 10, 31).ok());
 }
 
 // ── 8-K semantic helpers ──────────────────────────────────────────────────────

@@ -11,14 +11,6 @@ ignore = [
     # (cloud-protocol XML only; our parsing uses direct quick-xml 0.42).
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
-    # chrono ecosystem maintenance has ended; 0.4.45 is final and stable
-    # with no vulnerabilities. chrono is load-bearing (18 files: models,
-    # parsers, network timestamps) and a direct dep, so it is still
-    # reported under the workspace-scoped unmaintained default.
-    # Migration to `time`/`jiff` is deferred deliberately: large blast
-    # radius for zero functional gain. Revisit only if a real
-    # vulnerability lands.
-    "RUSTSEC-2026-0543", # chrono
 ]
 
 [bans]
