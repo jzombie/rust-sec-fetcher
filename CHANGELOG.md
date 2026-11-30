@@ -9,11 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Bump `simd-r-drive` and `simd-r-drive-extensions` from `0.17.3-alpha` to `0.17.7-alpha`.
-- Bump `reqwest-drive` from `0.13.5-alpha.1` to `0.13.5-alpha.2`.
-- Bump `arrow-array` / `arrow-schema` from `60.1.0` to `60.2.0` (#79, #78).
-- Bump `clap` from `4.6.8` to `4.6.10` (#77).
-- Bump workspace version (`sec-fetcher`, `sec-fetcher-shared`) from `0.6.0-alpha` to `0.6.1-alpha`.
+- No user-facing changes; maintenance dependency updates only.
 
 ## [0.6.0-alpha] - 2026-11-20
 
@@ -27,11 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Improve 10-K item parsing (#60): rework `parse_10k_sections` / `fetch_10k_sections`, merge 10-K/A with 10-K and 10-K405/A with 10-K405, add merge + sort + dedup to 10-K submission fetch.
-- Centralize dependencies under `[workspace.dependencies]`.
-- Bump `html2text` from `0.16.7` to `0.17.4` (via `0.17.1` in #59).
-- Major dependency bumps: `polars` `0.46.0` to `0.55.2`, `reqwest` `0.13.2` to `0.13.5` (plus `reqwest-drive` to `0.13.5-alpha.1`), `simd-r-drive` / `simd-r-drive-extensions` `0.16.0-alpha` to `0.17.3-alpha`, `tokio` `1.50.0` to `1.54.1`, `clap` `4.6.0` to `4.6.8`, `keyring` `3.6.3` to `4.2.0`, `rust_decimal` `1.41.0` to `1.43.0`.
 
 ### Removed
 
-- Remove `src/bin/pulls/tenk_audit.rs`, superseded by the `sec-fetcher-tenk-parser-audit` crate.
+- Remove `pull-tenk-audit` binary, superseded by the `sec-fetcher-tenk-parser-audit` crate.
 - Remove `scripts/tenk_raw_to_parquet.py`, superseded by the Rust Parquet bins.
