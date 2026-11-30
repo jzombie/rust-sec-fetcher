@@ -2347,9 +2347,25 @@ version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
- "jiff-core",
- "jiff-static",
- "jiff-tzdb-platform",
+ "jiff-core 0.1.8",
+ "jiff-static 0.2.46",
+ "jiff-tzdb-platform 0.1.3",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+dependencies = [
+ "jiff-core 1.0.2",
+ "jiff-static 1.0.3",
+ "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -2367,15 +2383,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.8",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+dependencies = [
+ "jiff-core 1.0.2",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2385,12 +2422,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
 name = "jiff-tzdb-platform"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
 dependencies = [
- "jiff-tzdb",
+ "jiff-tzdb 0.1.10",
+]
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb 1.0.0",
 ]
 
 [[package]]
@@ -4347,16 +4399,16 @@ dependencies = [
 
 [[package]]
 name = "reqwest-drive"
-version = "0.13.5-alpha.1"
+version = "0.13.5-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d461f177ce57b6c276b03f06911714c855b25263dfdaaac3f6c7078c71b56a2"
+checksum = "ceb2fcfb97f00f604dfde893edebe48f03ea5457db15f5def6b71d9ef78cdd54"
 dependencies = [
  "async-trait",
  "bitcode",
  "bytes",
  "cache-manager",
- "chrono",
  "http",
+ "jiff 1.0.3",
  "rand 0.10.4",
  "reqwest 0.13.5",
  "reqwest-middleware",
@@ -4901,7 +4953,7 @@ dependencies = [
  "hex",
  "indexmap 1.9.3",
  "indexmap 2.14.2",
- "jiff",
+ "jiff 0.2.46",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -5002,14 +5054,13 @@ dependencies = [
 
 [[package]]
 name = "simd-r-drive"
-version = "0.17.3-alpha"
+version = "0.17.7-alpha"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "197a51fdeb5c49d6d9715344e196822ded1f4317905b9c693671c1c9327914e3"
+checksum = "dbbd72bb2d50e8e1f764fd45f391f2c5a61ae10851a43e9792f603723485665c"
 dependencies = [
  "async-trait",
  "clap",
  "crc32fast",
- "dashmap",
  "indoc",
  "memmap2",
  "simd-r-drive-entry-handle",
@@ -5020,9 +5071,9 @@ dependencies = [
 
 [[package]]
 name = "simd-r-drive-entry-handle"
-version = "0.17.3-alpha"
+version = "0.17.7-alpha"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87f943e9b40bfd7a2ff8fad2cb72e3377a1858d3a067b065a939a19a2fcee5a8"
+checksum = "e7379beb2d383596a79c78d37b4c556256213cb6eedf7ee1a2adbd2bdd644144"
 dependencies = [
  "crc32fast",
  "memmap2",
@@ -5030,12 +5081,11 @@ dependencies = [
 
 [[package]]
 name = "simd-r-drive-extensions"
-version = "0.17.3-alpha"
+version = "0.17.7-alpha"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0a72b627ffe3981c0ff82f622e20f170ca1869b44423cdccb7c6745dd6af670"
+checksum = "5e32d1b19a8b2d0374c5229fadd092866a0cbb45812054307865dfa0e35cf26d"
 dependencies = [
  "bitcode",
- "serde",
  "simd-r-drive",
  "walkdir",
 ]
