@@ -1,8 +1,12 @@
 //! Shared corpus discovery and sharded Parquet writer for 10-K exports.
 //!
-//! Used by `tenk-raw-to-parquet` and `tenk-itemized-to-parquet` so shard
-//! naming, rotation thresholds, file filtering, and atomic rename behavior
-//! stay identical across datasets.
+//! Used by `tenk-raw-to-parquet` (`ticker_symbol`, `cik`,
+//! `accession_number`, `raw_text` per `TENK_RAW_PARQUET_COLUMNS`) and
+//! `tenk-itemized-to-parquet` (12 columns per
+//! `TENK_ITEMIZED_PARQUET_COLUMNS`) so shard naming, rotation thresholds,
+//! file filtering, and atomic rename behavior stay identical across
+//! datasets. This module is schema-agnostic: it writes caller-supplied
+//! `RecordBatch` values without inspecting column positions or names.
 
 use std::fs;
 use std::path::{Path, PathBuf};

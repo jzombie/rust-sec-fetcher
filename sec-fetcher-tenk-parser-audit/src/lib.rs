@@ -231,14 +231,18 @@ pub type ManifestEntry = (String, String, String);
 ///
 /// Parsed with the `csv` crate (not line-splitting): fields may contain
 /// quoted commas, quotes, or embedded newlines. Keys are normalized at the
-/// boundary — ticker trimmed, accession via [`normalize_accession`] — so
-/// they match path-derived lookups regardless of dash/padding/case form.
-/// Columns resolve by header name (shared `TENK_MANIFEST_COL_*`), so column
-/// order doesn't matter. Returns an empty map when the file is missing or
-/// unreadable — callers fall back to blank `cik` / `filed_date` /
-/// `form_type` columns, preserving the old offline behavior. Malformed
-/// lines are skipped. Only the six manifest columns are read; extra
-/// columns are ignored.
+/// boundary — ticker sanitized via
+/// [`sec_fetcher_shared::sanitize_tenk_dir_name`] (so `BF/A` in the manifest
+/// matches the `BF_A` directory on disk; `.` is preserved), accession via
+/// [`normalize_accession`] — so they match path-derived lookups
+/// regardless of dash/padding/case form. CIK cells normalize via
+/// [`sec_fetcher_shared::normalize_cik`] (blank stays blank, valid values
+/// zero-pad; rows with invalid CIKs are skipped). Columns resolve by header
+/// name (shared `TENK_MANIFEST_COL_*`), so column order doesn't matter.
+/// Returns an empty map when the file is missing or unreadable — callers
+/// fall back to blank `cik` / `filed_date` / `form_type` columns, preserving
+/// the old offline behavior. Malformed lines are skipped. Only the six
+/// manifest columns are read; extra columns are ignored.
 pub fn load_manifest(path: &Path) -> HashMap<(String, String), ManifestEntry> {
     use sec_fetcher_shared::{
         TENK_MANIFEST_COL_ACCESSION, TENK_MANIFEST_COL_CIK, TENK_MANIFEST_COL_FILED_DATE,
@@ -247,7 +251,7 @@ pub fn load_manifest(path: &Path) -> HashMap<(String, String), ManifestEntry> {
     let mut map = HashMap::new();
     let Ok(mut rdr) = csv::ReaderBuilder::new()
         .has_headers(true)
-        .flexible(true)
+        .flexible(false)
         .from_path(path)
     else {
         return map;
@@ -267,13 +271,23 @@ pub fn load_manifest(path: &Path) -> HashMap<(String, String), ManifestEntry> {
     };
     for record in rdr.records().flatten() {
         let get = |idx: usize| record.get(idx).unwrap_or_default();
+        let ticker = sec_fetcher_shared::sanitize_tenk_dir_name(get(ticker_idx).trim());
+        if ticker.is_empty() {
+            continue;
+        }
+        let acc = normalize_accession(get(acc_idx));
+        if acc.is_empty() {
+            continue;
+        }
+        let cik = match sec_fetcher_shared::normalize_cik(get(cik_idx)) {
+            Ok(Some(padded)) => padded,
+            Ok(None) => String::new(),
+            Err(_) => continue,
+        };
         map.insert(
+            (ticker, acc),
             (
-                get(ticker_idx).trim().to_string(),
-                normalize_accession(get(acc_idx)),
-            ),
-            (
-                get(cik_idx).to_string(),
+                cik,
                 get(filed_idx).to_string(),
                 get(form_idx).to_string(),
             ),
@@ -427,7 +441,7 @@ mod period_tests {
 
     #[test]
     fn period_map_loads_by_header_name() {
-        let dir = std::env::temp_dir().join("tenk_period_map_test");
+        let dir = std::env::temp_dir().join(format!("tenk_period_map_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Columns deliberately out of order; extra tag columns present.
@@ -590,7 +604,7 @@ mod coverage_tests {
 
     #[test]
     fn collect_files_filters_hidden_and_pattern_case_insensitively() {
-        let dir = std::env::temp_dir().join("tenk_audit_collect_files_test");
+        let dir = std::env::temp_dir().join(format!("tenk_audit_collect_files_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("AAPL")).unwrap();
         std::fs::write(dir.join("AAPL").join("a.HTM"), "a").unwrap();
@@ -630,7 +644,7 @@ mod manifest_tests {
 
     #[test]
     fn manifest_lookup_by_ticker_and_accession() {
-        let dir = std::env::temp_dir().join("tenk_audit_manifest_test");
+        let dir = std::env::temp_dir().join(format!("tenk_audit_manifest_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -649,7 +663,7 @@ mod manifest_tests {
                 normalize_accession("0000007084-05-000350")
             )],
             (
-                "7084".to_string(),
+                "0000007084".to_string(),
                 "2005-08-12".to_string(),
                 "10-K".to_string()
             )
@@ -671,7 +685,7 @@ mod manifest_tests {
         // Undashed, padded, and dashed inputs must all land on one key —
         // this is the production-grade guarantee: no silent misses from
         // format variants on either side of the join.
-        let dir = std::env::temp_dir().join("tenk_audit_manifest_formats");
+        let dir = std::env::temp_dir().join(format!("tenk_audit_manifest_formats_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -700,7 +714,7 @@ mod manifest_tests {
     fn manifest_survives_quoted_multiline_field() {
         // A line-splitting parser fractures this record and drops it; the
         // `csv` reader must decode the embedded newline inside quotes.
-        let dir = std::env::temp_dir().join("tenk_audit_manifest_multiline");
+        let dir = std::env::temp_dir().join(format!("tenk_audit_manifest_multiline_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");

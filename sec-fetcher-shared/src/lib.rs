@@ -229,6 +229,75 @@ pub fn normalize_accession(acc: &str) -> String {
         .collect()
 }
 
+/// Replace characters unsafe for filesystem paths with `_`.
+///
+/// Single source of truth for the on-disk `tenk_items/<TICKER>/` directory
+/// sanitization. `pull-tenk-items` writes directories with this function,
+/// the manifest stores the sanitized ticker, and the Parquet exporters apply
+/// it when joining manifest keys against directory names — otherwise
+/// tickers with path separators (`BF/A` → `BF_A`, Windows-reserved
+/// characters, ASCII control codes) silently miss and emit NULLs.
+///
+/// Note: `.` is filesystem-safe and is preserved (`BRK.B` stays `BRK.B`);
+/// only `\`, `/`, `:`, `*`, `?`, `"`, `<`, `>`, `|`, and control codes map
+/// to `_`.
+///
+/// ```
+/// use sec_fetcher_shared::sanitize_tenk_dir_name;
+/// assert_eq!(sanitize_tenk_dir_name("BF/A"), "BF_A");
+/// assert_eq!(sanitize_tenk_dir_name("BRK.B"), "BRK.B");
+/// assert_eq!(sanitize_tenk_dir_name("AAPL"), "AAPL");
+/// ```
+pub fn sanitize_tenk_dir_name(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect()
+}
+
+/// Normalize a raw CIK cell into a zero-padded 10-digit SEC identifier.
+///
+/// Trims surrounding whitespace; empty input maps to `None` (Parquet NULL).
+/// Otherwise the value must be 1–10 ASCII digits with numeric value in
+/// `1..=9_999_999_999` — leading zeros are accepted and preserved via
+/// numeric round-trip — and is returned as `format!("{:010}", value)`.
+///
+/// Returns `Err` on non-numeric, over-long, or zero (`"0"` /
+/// `"0000000000"`) input so placeholder sentinels and CSV typos fail fast
+/// instead of shipping malformed identifiers into Parquet shards. This
+/// matches `src/models/cik.rs` domain semantics (CIKs are strictly positive).
+///
+/// ```
+/// use sec_fetcher_shared::normalize_cik;
+/// assert_eq!(normalize_cik("").unwrap(), None);
+/// assert_eq!(normalize_cik("   ").unwrap(), None);
+/// assert_eq!(normalize_cik("320193").unwrap().as_deref(), Some("0000320193"));
+/// assert_eq!(normalize_cik("0000320193").unwrap().as_deref(), Some("0000320193"));
+/// assert!(normalize_cik("12AB34").is_err());
+/// assert!(normalize_cik("12345678901").is_err());
+/// assert!(normalize_cik("0").is_err());
+/// assert!(normalize_cik("0000000000").is_err());
+/// ```
+pub fn normalize_cik(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 10 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid CIK `{raw}`: expected 1-10 ASCII digits"));
+    }
+    let value: u64 = trimmed
+        .parse()
+        .map_err(|e| format!("invalid CIK `{raw}`: {e}"))?;
+    if value == 0 {
+        return Err(format!("invalid CIK `{raw}`: CIK must be non-zero"));
+    }
+    Ok(Some(format!("{value:010}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,12 +347,13 @@ mod tests {
         // schema changed — update the dataset docs, don't just "fix" it.
         assert_eq!(
             TENK_RAW_PARQUET_COLUMNS,
-            &["ticker_symbol", "accession_number", "raw_text"]
+            &["ticker_symbol", "cik", "accession_number", "raw_text"]
         );
         assert_eq!(
             TENK_ITEMIZED_PARQUET_COLUMNS,
             &[
                 "ticker_symbol",
+                "cik",
                 "accession_number",
                 "filed_date",
                 "form_type",
@@ -529,6 +599,58 @@ mod tests {
         assert_eq!(normalize_fp_label("q4"), "FY");
         assert_eq!(normalize_fp_label("  Q4  "), "FY");
     }
+
+    #[test]
+    fn normalize_cik_maps_empty_to_none() {
+        assert_eq!(normalize_cik("").unwrap(), None);
+        assert_eq!(normalize_cik("   ").unwrap(), None);
+        assert_eq!(normalize_cik("\t\n ").unwrap(), None);
+    }
+
+    #[test]
+    fn normalize_cik_zero_pads_and_rejects_zero() {
+        assert_eq!(
+            normalize_cik("320193").unwrap().as_deref(),
+            Some("0000320193")
+        );
+        assert_eq!(
+            normalize_cik("  0000320193  ").unwrap().as_deref(),
+            Some("0000320193")
+        );
+        assert_eq!(
+            normalize_cik("9999999999").unwrap().as_deref(),
+            Some("9999999999")
+        );
+        assert!(normalize_cik("0").is_err());
+        assert!(normalize_cik("0000000000").is_err());
+        assert!(normalize_cik("  0  ").is_err());
+    }
+
+    #[test]
+    fn normalize_cik_rejects_non_numeric_and_overlong() {
+        assert!(normalize_cik("12AB34").is_err());
+        assert!(normalize_cik("12345678901").is_err());
+        assert!(normalize_cik("+320193").is_err());
+        assert!(normalize_cik("-1").is_err());
+        assert!(normalize_cik("３２０１９３").is_err());
+        assert!(normalize_cik("32 0193").is_err());
+        assert!(normalize_cik("320193.0").is_err());
+    }
+
+    #[test]
+    fn sanitize_tenk_dir_name_replaces_unsafe_chars() {
+        assert_eq!(sanitize_tenk_dir_name("BF/A"), "BF_A");
+        assert_eq!(sanitize_tenk_dir_name("a:b*c?d\"e<f>g|h"), "a_b_c_d_e_f_g_h");
+        assert_eq!(sanitize_tenk_dir_name("a\\b"), "a_b");
+        assert_eq!(sanitize_tenk_dir_name("a\x01b"), "a_b");
+        assert_eq!(sanitize_tenk_dir_name("AAPL"), "AAPL");
+    }
+
+    #[test]
+    fn sanitize_tenk_dir_name_preserves_dots() {
+        assert_eq!(sanitize_tenk_dir_name("BRK.B"), "BRK.B");
+        assert_eq!(sanitize_tenk_dir_name("BRK-B"), "BRK-B");
+    }
 }
 
 /// A parsed fiscal period — either a specific year+quarter or a bare year.
@@ -723,7 +845,9 @@ pub const TENK_PERIOD_APPENDED_COLUMNS: &[&str] = &[
 // literals in the bins — so a rename breaks at compile time instead of
 // silently shipping a renamed Hugging Face column. Note `ticker_symbol`
 // (not `ticker`): the Parquet datasets use the directory ticker, which is
-// sanitized on disk (e.g. `BF_A` for `BF/A`).
+// sanitized on disk (e.g. `BF_A` for `BF/A`). `cik` reuses
+// `TENK_AUDIT_COL_CIK` directly (unlike `ticker_symbol`) because the Parquet
+// column name is identical to the audit column name.
 pub const TENK_PARQUET_COL_TICKER_SYMBOL: &str = "ticker_symbol";
 pub const TENK_PARQUET_COL_RAW_TEXT: &str = "raw_text";
 pub const TENK_PARQUET_COL_ITEM_1: &str = "item_1";
@@ -738,6 +862,7 @@ pub const PARQUET_FIELD_METADATA_DESCRIPTION: &str = "description";
 /// `tenk_raw` Parquet schema, in column order.
 pub const TENK_RAW_PARQUET_COLUMNS: &[&str] = &[
     TENK_PARQUET_COL_TICKER_SYMBOL,
+    TENK_AUDIT_COL_CIK,
     TENK_AUDIT_COL_ACCESSION,
     TENK_PARQUET_COL_RAW_TEXT,
 ];
@@ -745,6 +870,7 @@ pub const TENK_RAW_PARQUET_COLUMNS: &[&str] = &[
 /// `tenk_itemized` Parquet schema, in column order.
 pub const TENK_ITEMIZED_PARQUET_COLUMNS: &[&str] = &[
     TENK_PARQUET_COL_TICKER_SYMBOL,
+    TENK_AUDIT_COL_CIK,
     TENK_AUDIT_COL_ACCESSION,
     TENK_AUDIT_COL_FILED_DATE,
     TENK_AUDIT_COL_FORM_TYPE,

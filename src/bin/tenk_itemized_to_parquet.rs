@@ -2,7 +2,7 @@
 //!
 //! Rust companion to `tenk-raw-to-parquet`: walks the source tree
 //! (`data/tenk_items/<TICKER>/*`), runs the 10-K section parser on each
-//! filing, and writes one row per filing with `(ticker_symbol,
+//! filing, and writes one row per filing with `(ticker_symbol, cik,
 //! accession_number, filed_date, form_type, fy, fp, is_adequate,
 //! is_canonical, canonical_accession, item_1, item_7)`. Item columns hold
 //! the full extracted section text, or null when the section is absent or
@@ -65,8 +65,9 @@ type ParsedFiling = (String, String, Option<String>, Option<String>, bool);
 /// Audit/period annotation for one filing, joined from the frozen periods
 /// CSV. Blank strings in the CSV become `None`; flags default to `false`
 /// when the filing has no periods row.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 struct FilingAnnotation {
+    cik: Option<String>,
     filed_date: Option<String>,
     form_type: Option<String>,
     fy: Option<String>,
@@ -147,7 +148,7 @@ fn load_annotations(
     let mut map = HashMap::new();
     let Ok(mut rdr) = csv::ReaderBuilder::new()
         .has_headers(true)
-        .flexible(true)
+        .flexible(false)
         .from_path(path)
     else {
         eprintln!(
@@ -165,6 +166,7 @@ fn load_annotations(
     };
     let (
         ticker_idx,
+        cik_idx,
         acc_idx,
         filed_idx,
         form_idx,
@@ -175,6 +177,7 @@ fn load_annotations(
         canon_acc_idx,
     ) = (
         find(sec_fetcher_shared::TENK_AUDIT_COL_TICKER)?,
+        find(sec_fetcher_shared::TENK_AUDIT_COL_CIK)?,
         find(sec_fetcher_shared::TENK_AUDIT_COL_ACCESSION)?,
         find(sec_fetcher_shared::TENK_AUDIT_COL_FILED_DATE)?,
         find(sec_fetcher_shared::TENK_AUDIT_COL_FORM_TYPE)?,
@@ -195,12 +198,22 @@ fn load_annotations(
                 Some(s.to_string())
             }
         };
+        // CIKs normalize to zero-padded 10 digits; malformed values fail
+        // the export instead of shipping bad identifiers to Hugging Face.
+        let cik = sec_fetcher_shared::normalize_cik(get(cik_idx))
+            .map_err(|e| format!("periods CSV row has {e}"))?;
+        let ticker = sec_fetcher_shared::sanitize_tenk_dir_name(get(ticker_idx).trim());
+        if ticker.is_empty() {
+            return Err("periods CSV row has empty ticker".into());
+        }
+        let acc = sec_fetcher_shared::normalize_accession(get(acc_idx));
+        if acc.is_empty() {
+            return Err("periods CSV row has empty accession".into());
+        }
         map.insert(
-            (
-                get(ticker_idx).trim().to_string(),
-                sec_fetcher_shared::normalize_accession(get(acc_idx)),
-            ),
+            (ticker, acc),
             FilingAnnotation {
+                cik,
                 filed_date: nonempty(filed_idx),
                 form_type: nonempty(form_idx),
                 fy: nonempty(fy_idx),
@@ -244,7 +257,7 @@ fn check_periods_freshness(periods: &Path, audit: &Path) -> Result<(), String> {
 
 fn schema() -> Arc<Schema> {
     use sec_fetcher_shared::{
-        TENK_AUDIT_COL_ACCESSION, TENK_AUDIT_COL_FILED_DATE, TENK_AUDIT_COL_FORM_TYPE,
+        TENK_AUDIT_COL_ACCESSION, TENK_AUDIT_COL_CIK, TENK_AUDIT_COL_FILED_DATE, TENK_AUDIT_COL_FORM_TYPE,
         TENK_AUDIT_COL_IS_ADEQUATE, TENK_PARQUET_COL_ITEM_1, TENK_PARQUET_COL_ITEM_7,
         TENK_PARQUET_COL_TICKER_SYMBOL, TENK_PERIOD_COL_CANONICAL_ACCESSION, TENK_PERIOD_COL_FP,
         TENK_PERIOD_COL_FY, TENK_PERIOD_COL_IS_CANONICAL,
@@ -255,6 +268,12 @@ fn schema() -> Arc<Schema> {
             DataType::Utf8,
             false,
             "Directory ticker the filing was pulled under (sanitized on disk, e.g. BF_A for BF/A).",
+        ),
+        doc_field(
+            TENK_AUDIT_COL_CIK,
+            DataType::Utf8,
+            true,
+            "CIK of the issuer, zero-padded 10-digit SEC identifier.",
         ),
         doc_field(
             TENK_AUDIT_COL_ACCESSION,
@@ -432,7 +451,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("WARN: parse error for {ticker}/{accession}");
             }
             let key = (
-                ticker.trim().to_string(),
+                sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
                 sec_fetcher_shared::normalize_accession(&accession),
             );
             let ann = match annotations.get(&key) {
@@ -448,6 +467,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::clone(&schema),
                 vec![
                     Arc::new(StringArray::from(vec![ticker.as_str()])),
+                    Arc::new(StringArray::from(vec![ann.cik.as_deref()])),
                     Arc::new(StringArray::from(vec![accession.as_str()])),
                     Arc::new(StringArray::from(vec![ann.filed_date.as_deref()])),
                     Arc::new(StringArray::from(vec![ann.form_type.as_deref()])),
@@ -522,16 +542,17 @@ mod tests {
             sec_fetcher_shared::TENK_ITEMIZED_PARQUET_COLUMNS
         );
         assert!(!schema.field(0).is_nullable());
-        assert!(!schema.field(1).is_nullable());
-        assert!(schema.field(2).is_nullable());
+        assert!(schema.field(1).is_nullable());
+        assert!(!schema.field(2).is_nullable());
         assert!(schema.field(3).is_nullable());
         assert!(schema.field(4).is_nullable());
         assert!(schema.field(5).is_nullable());
-        assert!(!schema.field(6).is_nullable());
+        assert!(schema.field(6).is_nullable());
         assert!(!schema.field(7).is_nullable());
-        assert!(schema.field(8).is_nullable());
+        assert!(!schema.field(8).is_nullable());
         assert!(schema.field(9).is_nullable());
         assert!(schema.field(10).is_nullable());
+        assert!(schema.field(11).is_nullable());
     }
 
     #[test]
@@ -581,15 +602,15 @@ mod tests {
 
     #[test]
     fn annotations_join_by_ticker_and_normalized_accession() {
-        let dir = std::env::temp_dir().join("tenk_itemized_annotations_test");
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("periods.csv");
         fs::write(
             &path,
-            "ticker,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\n\
-             AAPL,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\n\
-             IBM,0002-02-000002,,,,,false,false,\n",
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\n\
+             AAPL,320193,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\n\
+             IBM,,0002-02-000002,,,,,false,false,\n",
         )
         .unwrap();
         let map = load_annotations(&path).unwrap();
@@ -600,6 +621,7 @@ mod tests {
             sec_fetcher_shared::normalize_accession("000101000001"),
         );
         let ann = map[&key].clone();
+        assert_eq!(ann.cik.as_deref(), Some("0000320193"));
         assert_eq!(ann.filed_date.as_deref(), Some("2024-02-02"));
         assert_eq!(ann.form_type.as_deref(), Some("10-K"));
         assert_eq!(ann.fy.as_deref(), Some("2024"));
@@ -610,22 +632,56 @@ mod tests {
             sec_fetcher_shared::normalize_accession("0002-02-000002"),
         );
         let blank = map[&blank_key].clone();
+        assert!(blank.cik.is_none());
         assert!(blank.filed_date.is_none() && blank.fy.is_none());
         assert!(!blank.is_adequate && !blank.is_canonical);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn shared_accession_keeps_independent_canonical_flags_per_ticker() {
-        let dir = std::env::temp_dir().join("tenk_itemized_annotations_collision_test");
+    fn missing_cik_column_is_an_error_not_silent_nulls() {
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_no_cik_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("periods.csv");
         fs::write(
             &path,
             "ticker,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\n\
-             AAA,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\n\
-             BBB,0001-01-000001,2024-02-02,10-K,2024,FY,true,false,0001-01-000001\n",
+             AAPL,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\n",
+        )
+        .unwrap();
+        let err = load_annotations(&path).unwrap_err();
+        assert!(err.to_string().contains("cik"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_cik_is_an_error_not_a_passthrough() {
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_bad_cik_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("periods.csv");
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\n\
+             AAPL,12AB34,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\n",
+        )
+        .unwrap();
+        assert!(load_annotations(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_accession_keeps_independent_canonical_flags_per_ticker() {
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_collision_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("periods.csv");
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\n\
+             AAA,320193,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\n\
+             BBB,320193,0001-01-000001,2024-02-02,10-K,2024,FY,true,false,0001-01-000001\n",
         )
         .unwrap();
         let map = load_annotations(&path).unwrap();
@@ -644,19 +700,76 @@ mod tests {
 
     #[test]
     fn malformed_periods_record_is_an_error_not_a_skip() {
-        let dir = std::env::temp_dir().join("tenk_itemized_annotations_malformed_test");
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_malformed_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("periods.csv");
         // Invalid UTF-8 in the second record: `StringRecord` decoding must
         // fail, proving `result?` propagates instead of `.flatten()` drops.
-        let bytes = b"ticker,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\nAAPL,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\nBBB,\xff\xfe,2024-02-02\n"
+        let bytes = b"ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\nAAPL,320193,0001-01-000001,2024-02-02,10-K,2024,FY,true,true,0001-01-000001\nBBB,\xff\xfe,2024-02-02\n"
             .to_vec();
         fs::write(&path, &bytes).unwrap();
         assert!(
             load_annotations(&path).is_err(),
             "malformed CSV record must propagate, not be silently skipped"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ragged_periods_arity_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_arity_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("periods.csv");
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\nAAPL,320193\n",
+        )
+        .unwrap();
+        assert!(load_annotations(&path).is_err());
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\nAAPL,320193,0001,2024-02-02,10-K,2024,FY,true,true,0001,EXTRA\n",
+        )
+        .unwrap();
+        assert!(load_annotations(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_periods_join_keys_are_an_error() {
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_empty_key_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("periods.csv");
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\n,320193,0001,2024-02-02,10-K,2024,FY,true,true,0001\n",
+        )
+        .unwrap();
+        assert!(load_annotations(&path).is_err());
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\nAAPL,320193,,2024-02-02,10-K,2024,FY,true,true,\n",
+        )
+        .unwrap();
+        assert!(load_annotations(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_periods_cik_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_annotations_zero_cik_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("periods.csv");
+        fs::write(
+            &path,
+            "ticker,cik,accession_number,filed_date,form_type,fy,fp,is_adequate,is_canonical,canonical_accession\nAAPL,0000000000,0001,2024-02-02,10-K,2024,FY,true,true,0001\n",
+        )
+        .unwrap();
+        assert!(load_annotations(&path).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -678,7 +791,7 @@ mod tests {
 
     #[test]
     fn freshness_gate_accepts_fresh_periods() {
-        let dir = std::env::temp_dir().join("tenk_itemized_freshness_test");
+        let dir = std::env::temp_dir().join(format!("tenk_itemized_freshness_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         // Created in join order: audit first, periods second, so the
@@ -694,6 +807,7 @@ mod tests {
     #[test]
     fn annotation_batch_marks_booleans_and_nulls() {
         let ann = FilingAnnotation {
+            cik: Some("0000320193".to_string()),
             filed_date: Some("2024-02-02".to_string()),
             form_type: Some("10-K/A".to_string()),
             fy: None,
@@ -706,6 +820,7 @@ mod tests {
             schema(),
             vec![
                 Arc::new(StringArray::from(vec!["TICK"])),
+                Arc::new(StringArray::from(vec![ann.cik.as_deref()])),
                 Arc::new(StringArray::from(vec!["0001-01-000001"])),
                 Arc::new(StringArray::from(vec![ann.filed_date.as_deref()])),
                 Arc::new(StringArray::from(vec![ann.form_type.as_deref()])),
@@ -720,7 +835,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(batch.num_rows(), 1);
-        assert_eq!(batch.column(4).null_count(), 1);
-        assert_eq!(batch.column(9).null_count(), 1);
+        assert_eq!(batch.column(5).null_count(), 1);
+        assert_eq!(batch.column(10).null_count(), 1);
     }
 }

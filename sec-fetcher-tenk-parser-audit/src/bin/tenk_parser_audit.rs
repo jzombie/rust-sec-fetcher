@@ -175,11 +175,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let accession = guess_accession(file_path);
 
         // Tag from the pull manifest when available; blanks otherwise.
-        // Keys are normalized at the boundary (trimmed ticker, normalized
+        // Keys are normalized at the boundary (sanitized ticker, normalized
         // accession) to match `load_manifest`, so dash/padding/case variants
         // on either side still join.
         let (cik, filed_date, form_type) = manifest
-            .get(&(ticker.trim().to_string(), normalize_accession(&accession)))
+            .get(&(
+                sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
+                normalize_accession(&accession),
+            ))
             .cloned()
             .unwrap_or_default();
 
@@ -359,7 +362,7 @@ mod tests {
 
     #[test]
     fn oversized_files_are_skipped() {
-        let dir = std::env::temp_dir().join("tenk_audit_skip_test");
+        let dir = std::env::temp_dir().join(format!("tenk_audit_skip_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("filing.htm");

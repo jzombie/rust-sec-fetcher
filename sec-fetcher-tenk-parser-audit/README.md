@@ -40,15 +40,21 @@ Run:
 cargo run -p sec-fetcher-tenk-parser-audit --bin tenk-period-join --release
 ```
 
-## Stage 3: `tenk-itemized-to-parquet`
+## Stage 3: Parquet exports (`tenk-raw-to-parquet`, `tenk-itemized-to-parquet`)
 
-Exports full Item 1 / Item 7 text plus frozen audit annotations to Parquet for upload.
+Exports raw documents and full Item 1 / Item 7 text plus frozen audit annotations to Parquet for upload.
 
-- Inputs: filings under `data/tenk_items/` **and** `data/tenk_audit_periods.csv` from Stage 2 (join key: `(ticker, normalized accession)` — the ticker component is required because duplicate accessions exist across ticker directories and keep independent flags)
-- Output: `batch_NNNN.parquet` shards under `hf_upload_folder/tenk_itemized/`
-- Columns: `ticker_symbol`, `accession_number`, `filed_date`, `form_type`, `fy`, `fp`, `is_adequate`, `is_canonical`, `canonical_accession`, `item_1`, `item_7`
-- Item columns are null when the section is absent or the document fails to parse (counted as parse errors, never fatal)
-- Filings missing from the periods CSV get blank annotations and `false` flags, counted as `unannotated` in the summary
+- `tenk-raw-to-parquet`:
+  - Inputs: filings under `data/tenk_items/` **and** `data/tenk_items/.tenk_manifest.csv` for CIKs (join key: `(sanitized ticker, normalized accession)`)
+  - Output: `batch_NNNN.parquet` shards under `hf_upload_folder/tenk_raw/`
+  - Columns (`TENK_RAW_PARQUET_COLUMNS`): `ticker_symbol`, `cik`, `accession_number`, `raw_text`
+  - CIKs normalize to zero-padded 10 digits (`normalize_cik`; blank → NULL, zero/invalid → abort); missing manifest yields NULLs with a warning plus a missing-CIK summary count
+- `tenk-itemized-to-parquet`:
+  - Inputs: filings under `data/tenk_items/` **and** `data/tenk_audit_periods.csv` from Stage 2 (join key: `(sanitized ticker, normalized accession)` — the ticker component is required because duplicate accessions exist across ticker directories and keep independent flags)
+  - Output: `batch_NNNN.parquet` shards under `hf_upload_folder/tenk_itemized/`
+  - Columns (`TENK_ITEMIZED_PARQUET_COLUMNS`): `ticker_symbol`, `cik`, `accession_number`, `filed_date`, `form_type`, `fy`, `fp`, `is_adequate`, `is_canonical`, `canonical_accession`, `item_1`, `item_7`
+  - Item columns are null when the section is absent or the document fails to parse (counted as parse errors, never fatal)
+  - Filings missing from the periods CSV get blank annotations and `false` flags, counted as `unannotated` in the summary
 
 **Ordering: run Stage 2 before Stage 3.** The export embeds a frozen copy of the join; re-running the audit or join afterwards orphans the embedded flags. Full pipeline after any parser change:
 
