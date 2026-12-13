@@ -404,7 +404,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// TODO: Move into a shared utility?
 /// Replace characters unsafe for filesystem paths with `_`.
 ///
 /// Delegates to [`sec_fetcher_shared::sanitize_tenk_dir_name`] so the
@@ -555,7 +554,8 @@ mod manifest_tests {
 
     #[test]
     fn rerun_does_not_duplicate() {
-        let dir = std::env::temp_dir().join(format!("tenk_manifest_test_dedupe_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tenk_manifest_test_dedupe_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         let rows = vec![row("ADM", "0000007084-05-000350", "10-K")];
@@ -568,7 +568,8 @@ mod manifest_tests {
 
     #[test]
     fn partial_run_keeps_old_rows() {
-        let dir = std::env::temp_dir().join(format!("tenk_manifest_test_partial_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tenk_manifest_test_partial_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         merge_manifest_rows(&path, vec![row("A", "acc-1", "10-K")]).unwrap();
@@ -590,7 +591,8 @@ mod manifest_tests {
 
     #[test]
     fn csv_round_trip_with_comma_field() {
-        let dir = std::env::temp_dir().join(format!("tenk_manifest_test_quote_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tenk_manifest_test_quote_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         let mut r = row("A,B", "acc-1", "10-K");
@@ -609,7 +611,10 @@ mod manifest_tests {
     fn csv_round_trip_with_multiline_field() {
         // A line-splitting parser would fracture this record across two
         // iterations and drop it; the `csv` reader must survive it.
-        let dir = std::env::temp_dir().join(format!("tenk_manifest_test_multiline_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_manifest_test_multiline_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         let mut r = row("A", "acc-1", "10-K");
@@ -630,7 +635,10 @@ mod manifest_tests {
         // sanitized names; manifest keys must use the same form or the
         // auditor's path-derived lookup silently misses.
         assert_eq!(sanitize_dir_name("BF/A"), "BF_A");
-        let dir = std::env::temp_dir().join(format!("tenk_manifest_test_sanitize_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_manifest_test_sanitize_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         let r = ManifestRow {
@@ -655,7 +663,8 @@ mod manifest_tests {
 
     #[test]
     fn atomic_write_leaves_no_temp_file() {
-        let dir = std::env::temp_dir().join(format!("tenk_manifest_test_atomic_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tenk_manifest_test_atomic_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         merge_manifest_rows(&path, vec![row("A", "acc-1", "10-K")]).unwrap();

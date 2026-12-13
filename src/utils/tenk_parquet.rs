@@ -18,8 +18,18 @@ use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 
-/// Target compressed size per output shard, matching the Python export.
-pub const DEFAULT_SHARD_TARGET_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// Target compressed size per output shard, sized for the Hugging Face
+/// Dataset Viewer.
+///
+/// The viewer enforces a ~300 MB uncompressed scan limit
+/// (`TooBigContentError`) and falls back to a partial 5 GB conversion when
+/// row groups exceed ~100-300 MB uncompressed. Native Parquet shards over
+/// ~5 GB are truncated by auto-conversion, and `push_to_hub()` shards at
+/// 500 MB by default. Rolling at ~500 MB compressed (~200-500 MB usable
+/// range) keeps every shard previewable and lets DuckDB/Polars prune via
+/// footer statistics without downloading gigabytes. Row groups stay capped
+/// separately at 64 MiB uncompressed, so a shard holds many row groups.
+pub const DEFAULT_SHARD_TARGET_BYTES: u64 = 500 * 1024 * 1024;
 
 /// Flush the writer once this many uncompressed bytes have buffered, so row
 /// groups stay large enough for effective ZSTD compression.
@@ -84,6 +94,106 @@ pub fn collect_tenk_filing_files(
         }
     }
     Ok(out)
+}
+
+/// Deterministic CIK-major output order for Parquet shards.
+///
+/// Rows sort by `(cik, filed_date, accession, ticker)` with empty strings
+/// sorting first (NULLS FIRST). `cik` is the zero-padded 10-digit SEC
+/// identifier — stable across ticker renames, unlike `ticker_symbol` — so
+/// one issuer's filings cluster together for Zstd compression and for
+/// `cik` min/max pruning in DuckDB/Polars. `filed_date` (`YYYY-MM-DD`)
+/// sorts lexicographically == chronologically and disperses bulky February
+/// filers across row groups instead of clustering them. `accession`
+/// (normalized: dashes stripped, uppercased) and `ticker` are pure
+/// tiebreakers guaranteeing a total, reproducible order — including for
+/// dual-class duplicates that share a CIK/accession across ticker
+/// directories.
+///
+/// Memory note: callers sort a small key table (one entry per filing:
+/// strings + path), not file contents. For ~100k filings this is tens of
+/// MB. File bytes are still streamed in bounded chunks downstream, so
+/// ordering costs O(N) key builds plus O(N log N) index comparisons — not
+/// O(corpus) RAM.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TenkRowOrder {
+    /// Zero-padded CIK, or `""` when unknown (sorts first).
+    pub cik: String,
+    /// `YYYY-MM-DD` or `""` when unknown (sorts first).
+    pub filed_date: String,
+    /// Normalized accession (`normalize_accession` form).
+    pub accession: String,
+    /// Sanitized directory ticker (final tiebreaker).
+    pub ticker: String,
+}
+
+impl TenkRowOrder {
+    /// Build an order key from optional CIK/filed-date cells.
+    ///
+    /// `cik`/`filed_date` are trimmed; `None` maps to `""`. `accession`
+    /// must already be normalized; `ticker` already sanitized.
+    pub fn new(cik: Option<&str>, filed_date: Option<&str>, accession: &str, ticker: &str) -> Self {
+        Self {
+            cik: cik.unwrap_or_default().trim().to_string(),
+            filed_date: filed_date.unwrap_or_default().trim().to_string(),
+            accession: accession.to_string(),
+            ticker: ticker.to_string(),
+        }
+    }
+
+    /// Build an order key by moving the already-owned normalized key parts.
+    ///
+    /// Unlike [`TenkRowOrder::new`], `accession`/`ticker` are moved instead
+    /// of re-allocated, so [`cik_ordering`] performs no extra copies per
+    /// filing beyond the single sanitize/normalize pass.
+    pub fn from_owned(
+        cik: Option<&str>,
+        filed_date: Option<&str>,
+        accession: String,
+        ticker: String,
+    ) -> Self {
+        Self {
+            cik: cik.unwrap_or_default().trim().to_string(),
+            filed_date: filed_date.unwrap_or_default().trim().to_string(),
+            accession,
+            ticker,
+        }
+    }
+}
+
+/// Sort `(ticker, accession, path)` filing triples into CIK-major order
+/// without reading file contents.
+///
+/// `lookup` maps the owned `(sanitized ticker, normalized accession)` key to
+/// `(cik, filed_date)` as borrowed cells, with missing entries treated as
+/// `("", "")`. Taking the key by reference lets callers pass it straight
+/// into `HashMap::get` with no `(String, String)` re-allocation; the owned
+/// parts then move into [`TenkRowOrder::from_owned`] with no second copy.
+/// Keys are precomputed once in O(N), then `idx` sorts against the key
+/// table with zero allocations and zero hash lookups per comparison.
+/// Returns indices into `files` in output order, so callers can reorder
+/// lazily and keep the existing bounded-chunk streaming (accuracy
+/// unchanged: only row order changes, never row contents).
+pub fn cik_ordering<'m, F>(files: &[(String, String, PathBuf)], lookup: F) -> Vec<usize>
+where
+    F: Fn(&(String, String)) -> (Option<&'m str>, Option<&'m str>),
+{
+    use sec_fetcher_shared::{normalize_accession, sanitize_tenk_dir_name};
+    let mut keys: Vec<TenkRowOrder> = Vec::with_capacity(files.len());
+    for (ticker, accession, _) in files {
+        let key = (
+            sanitize_tenk_dir_name(ticker.trim()),
+            normalize_accession(accession),
+        );
+        // One lookup per filing (O(N) total). Sorting below compares
+        // precomputed keys only: zero allocations, zero hash lookups.
+        let (cik, date) = lookup(&key);
+        let (t, acc) = key;
+        keys.push(TenkRowOrder::from_owned(cik, date, acc, t));
+    }
+    let mut idx: Vec<usize> = (0..files.len()).collect();
+    idx.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+    idx
 }
 
 /// Remove stale `batch_*.parquet` and `batch_*.parquet.tmp` shards from a
@@ -339,5 +449,55 @@ mod tests {
         assert!(!dir.join("batch_0001.parquet.tmp").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn row_order_is_cik_major_with_nulls_first() {
+        // Empty CIK/date sorts before any real value; ties break by
+        // accession then ticker for a total deterministic order.
+        let a = TenkRowOrder::new(None, None, "B", "ZZZ");
+        let b = TenkRowOrder::new(Some("0000320193"), Some("2024-02-02"), "A", "AAA");
+        assert!(a < b);
+        let c = TenkRowOrder::new(Some("0000320193"), Some("2024-02-02"), "A", "AAA");
+        let d = TenkRowOrder::new(Some("0000320193"), Some("2024-03-01"), "A", "AAA");
+        assert!(c < d);
+    }
+
+    #[test]
+    fn cik_ordering_sorts_keys_not_bytes() {
+        use std::collections::HashMap;
+        let files = vec![
+            (
+                "ZZZ".to_string(),
+                "0002".to_string(),
+                PathBuf::from("/x/ZZZ/0002.htm"),
+            ),
+            (
+                "AAA".to_string(),
+                "0001".to_string(),
+                PathBuf::from("/x/AAA/0001.htm"),
+            ),
+            (
+                "MMM".to_string(),
+                "0003".to_string(),
+                PathBuf::from("/x/MMM/0003.htm"),
+            ),
+        ];
+        let mut lookup: HashMap<(String, String), (Option<String>, String)> = HashMap::new();
+        lookup.insert(
+            ("ZZZ".to_string(), "0002".to_string()),
+            (Some("0000000003".to_string()), "2024-03-01".to_string()),
+        );
+        lookup.insert(
+            ("AAA".to_string(), "0001".to_string()),
+            (Some("0000000001".to_string()), "2024-01-01".to_string()),
+        );
+        // MMM missing → ("", "") → sorts first.
+        let order = cik_ordering(&files, |key: &(String, String)| match lookup.get(key) {
+            Some((cik, date)) => (cik.as_deref(), Some(date.as_str())),
+            None => (None, None),
+        });
+        let tickers: Vec<&str> = order.iter().map(|&i| files[i].0.as_str()).collect();
+        assert_eq!(tickers, vec!["MMM", "AAA", "ZZZ"]);
     }
 }

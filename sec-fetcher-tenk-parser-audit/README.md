@@ -56,6 +56,14 @@ Exports raw documents and full Item 1 / Item 7 text plus frozen audit annotation
   - Item columns are null when the section is absent or the document fails to parse (counted as parse errors, never fatal)
   - Filings missing from the periods CSV get blank annotations and `false` flags, counted as `unannotated` in the summary
 
+Output order + sizing (both exporters): rows sort CIK-major
+`(cik, filed_date, accession, ticker)` with unknown CIKs/dates first, so one
+issuer clusters for Zstd + `cik` min/max pruning; only the key table is
+sorted, file bytes stream in bounded chunks (peak RAM ≈ one 32-filing chunk
++ 64 MiB row group + largest file). Shards roll at ~500 MB compressed
+(`--target-bytes`, default `500 * 1024 * 1024`) for Dataset Viewer
+compatibility; row groups flush at 64 MiB uncompressed.
+
 **Ordering: run Stage 2 before Stage 3.** The export embeds a frozen copy of the join; re-running the audit or join afterwards orphans the embedded flags. Full pipeline after any parser change:
 
 ```sh

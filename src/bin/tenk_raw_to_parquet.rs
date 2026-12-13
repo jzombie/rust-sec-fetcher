@@ -4,11 +4,19 @@
 //! (`data/tenk_items/<TICKER>/*`), one row per filing with
 //! `(ticker_symbol, cik, accession_number, raw_text)`. Rows accumulate into
 //! 64 MiB row groups before flushing; when the current output exceeds
-//! `--target-bytes`, the writer is closed and a new `batch_NNNN.parquet`
+//! `--target-bytes` (default ~500 MB compressed, sized for the Hugging Face
+//! Dataset Viewer), the writer is closed and a new `batch_NNNN.parquet`
 //! is started under `hf_upload_folder/tenk_raw/`, leaving the staging root
 //! free for other datasets. Shards are staged as `.tmp` files and
 //! atomically renamed on close, and stale `batch_*.parquet` shards are
 //! purged before writing.
+//!
+//! Output order is deterministic CIK-major `(cik, filed_date, accession,
+//! ticker)` via [`sec_fetcher::utils::tenk_parquet::cik_ordering`] —
+//! unknown CIKs/dates sort first. Only the key table (~one small entry per
+//! filing) is sorted; file bytes stream in bounded single-row batches, so
+//! peak RAM stays at the 64 MiB row-group buffer plus the largest single
+//! file. Sorting changes row order only, never row contents.
 //!
 //! Peak RAM: row-group buffer (64 MiB of text) plus the largest single file.
 //!
@@ -25,7 +33,7 @@ use arrow_array::{RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use sec_fetcher::utils::tenk_parquet::{
-    DEFAULT_ROW_GROUP_TARGET_BYTES, DEFAULT_SHARD_TARGET_BYTES, ShardedParquetWriter,
+    DEFAULT_ROW_GROUP_TARGET_BYTES, DEFAULT_SHARD_TARGET_BYTES, ShardedParquetWriter, cik_ordering,
     collect_tenk_filing_files, human, purge_stale_shards,
 };
 
@@ -107,84 +115,37 @@ fn decode_lossy(bytes: Vec<u8>) -> String {
     }
 }
 
-
-
-/// CIK lookup from the pull manifest, keyed by `(ticker, normalized accession)`.
+/// Manifest join value: `(cik, filed_date)`.
 ///
-/// Returns an error on unreadable files (other than missing file), missing
-/// required headers, malformed CSV rows (ragged arity included — the reader
-/// is strict), empty join keys, conflicting duplicate keys, or invalid CIK
-/// cells. A missing manifest yields an empty map with a warning so the
-/// export still runs with NULL CIKs. Manifest tickers are sanitized with
-/// [`sec_fetcher_shared::sanitize_tenk_dir_name`] to match the on-disk
-/// directory names in `files`; CIKs normalize via
-/// [`sec_fetcher_shared::normalize_cik`] (empty → skip, never `Some("")`).
-fn load_cik_map(
-    path: &std::path::Path,
-) -> Result<std::collections::HashMap<(String, String), String>, Box<dyn std::error::Error>> {
-    use sec_fetcher_shared::{
-        TENK_MANIFEST_COL_ACCESSION, TENK_MANIFEST_COL_CIK, TENK_MANIFEST_COL_TICKER,
-        normalize_accession, normalize_cik, sanitize_tenk_dir_name,
-    };
-    let mut map = std::collections::HashMap::new();
-    let mut rdr = match csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_path(path)
-    {
-        Ok(rdr) => rdr,
-        Err(e) => {
-            if matches!(e.kind(), csv::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::NotFound)
-            {
-                eprintln!(
-                    "WARN: manifest not found at {} — writing NULL CIKs",
-                    path.display()
-                );
-                return Ok(map);
-            }
-            return Err(e.into());
-        }
-    };
-    let headers = rdr.headers()?.clone();
-    let find = |name: &str| {
-        headers
-            .iter()
-            .position(|h| h == name)
-            .ok_or_else(|| format!("manifest CSV is missing column `{name}`"))
-    };
-    let (ticker_idx, cik_idx, acc_idx) = (
-        find(TENK_MANIFEST_COL_TICKER)?,
-        find(TENK_MANIFEST_COL_CIK)?,
-        find(TENK_MANIFEST_COL_ACCESSION)?,
-    );
-    for result in rdr.records() {
-        let record = result?;
-        let get = |idx: usize| record.get(idx).unwrap_or_default();
-        let ticker = sanitize_tenk_dir_name(get(ticker_idx).trim());
-        if ticker.is_empty() {
-            return Err("manifest CSV row has empty ticker".into());
-        }
-        let acc = normalize_accession(get(acc_idx));
-        if acc.is_empty() {
-            return Err("manifest CSV row has empty accession".into());
-        }
-        let Some(cik) = normalize_cik(get(cik_idx))
-            .map_err(|e| format!("manifest CSV row has {e}"))?
-        else {
-            continue;
-        };
-        let key = (ticker, acc);
-        if let Some(existing) = map.get(&key)
-            && existing != &cik
-        {
-            return Err(format!(
-                "manifest CSV has conflicting CIKs for {key:?}: {existing} vs {cik}"
-            )
-            .into());
-        }
-        map.insert(key, cik);
+/// `cik` is `None` for blank manifest cells (NULL output, kept for
+/// ordering); `filed_date` is the trimmed manifest date or `""` (sorts
+/// first).
+type ManifestJoinValue = (Option<String>, String);
+
+/// Manifest join map: `(sanitized ticker, normalized accession)` →
+/// [`ManifestJoinValue`].
+type ManifestJoinMap = std::collections::HashMap<(String, String), ManifestJoinValue>;
+
+/// CIK + filed-date lookup from the pull manifest, keyed by
+/// `(sanitized ticker, normalized accession)`.
+///
+/// Delegates to the shared
+/// [`sec_fetcher::utils::tenk_manifest::load_tenk_manifest`] parser so the
+/// header and duplicate-conflict contract cannot drift from
+/// `tenk-parser-audit`. A missing file yields an empty map with a warning
+/// so the export still runs with NULL CIKs; every other failure aborts.
+fn load_cik_map(path: &std::path::Path) -> Result<ManifestJoinMap, Box<dyn std::error::Error>> {
+    let full = sec_fetcher::utils::tenk_manifest::load_tenk_manifest(path)?;
+    if full.is_empty() && !path.is_file() {
+        eprintln!(
+            "WARN: manifest not found at {} — writing NULL CIKs",
+            path.display()
+        );
     }
-    Ok(map)
+    Ok(full
+        .into_iter()
+        .map(|(k, v)| (k, (v.cik, v.filed_date)))
+        .collect())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -227,6 +188,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write as _;
     std::io::stdout().flush()?;
     let files = collect_tenk_filing_files(&source)?;
+    // CIK-major output order: sort the small key table (not file bytes) so
+    // one issuer's filings cluster for compression + predicate pruning.
+    // Streaming below stays single-row batches; accuracy unchanged.
+    // Keys are precomputed once in O(N); sorting performs no allocations
+    // or hash lookups per comparison.
+    let order = cik_ordering(&files, |key: &(String, String)| match cik_map.get(key) {
+        Some((cik, date)) => (cik.as_deref(), Some(date.as_str())),
+        None => (None, None),
+    });
     let total = files.len();
     println!("found {total} file(s)\n");
 
@@ -241,15 +211,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut done = 0usize;
     let mut missing_cik = 0usize;
 
-    for (ticker, accession, path) in &files {
+    for &i in &order {
+        let (ticker, accession, path) = &files[i];
         let bytes = fs::read(path)?;
         let text = decode_lossy(bytes);
-        let cik = cik_map
+        let (cik, _) = cik_map
             .get(&(
                 sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
                 sec_fetcher_shared::normalize_accession(accession),
             ))
-            .cloned();
+            .cloned()
+            .unwrap_or((None, String::new()));
         if cik.is_none() {
             missing_cik += 1;
         }
@@ -360,8 +332,9 @@ mod tests {
     }
 
     #[test]
-    fn cik_map_normalizes_and_skips_blanks() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_test_{}", std::process::id()));
+    fn cik_map_normalizes_and_keeps_blanks_for_null_output() {
+        let dir =
+            std::env::temp_dir().join(format!("tenk_raw_cik_map_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -374,31 +347,43 @@ mod tests {
         )
         .unwrap();
         let map = load_cik_map(&path).unwrap();
-        assert_eq!(map.len(), 2);
+        assert_eq!(map.len(), 3);
         let norm = sec_fetcher_shared::normalize_accession("0001-01-000001");
         assert_eq!(
-            map.get(&("AAPL".to_string(), norm)).map(String::as_str),
-            Some("0000320193")
+            map.get(&("AAPL".to_string(), norm))
+                .map(|(c, _)| c.as_deref()),
+            Some(Some("0000320193"))
         );
         // Unsanitized manifest ticker (`BF/A`) joins the sanitized on-disk
         // directory name (`BF_A`) with unpadded CIK zero-padded.
         let norm3 = sec_fetcher_shared::normalize_accession("0003-03-000003");
         assert_eq!(
-            map.get(&("BF_A".to_string(), norm3)).map(String::as_str),
-            Some("0001090872")
+            map.get(&("BF_A".to_string(), norm3))
+                .map(|(c, _)| c.as_deref()),
+            Some(Some("0001090872"))
         );
+        // Blank CIK rows are kept (NULL output) with their filed date, so
+        // ordering still sees them.
+        let norm2 = sec_fetcher_shared::normalize_accession("0002-02-000002");
+        let (blank_cik, blank_date) = &map[&("IBM".to_string(), norm2)];
+        assert!(blank_cik.is_none());
+        assert_eq!(blank_date, "2024-02-02");
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cik_map_missing_file_yields_empty_map() {
-        let map = load_cik_map(std::path::Path::new("/nonexistent-xyz/.tenk_manifest.csv")).unwrap();
+        let map =
+            load_cik_map(std::path::Path::new("/nonexistent-xyz/.tenk_manifest.csv")).unwrap();
         assert!(map.is_empty());
     }
 
     #[test]
     fn cik_map_missing_column_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_no_col_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_raw_cik_map_no_col_test_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -413,7 +398,10 @@ mod tests {
 
     #[test]
     fn cik_map_invalid_cik_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_bad_cik_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_raw_cik_map_bad_cik_test_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -428,7 +416,10 @@ mod tests {
 
     #[test]
     fn cik_map_malformed_row_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_malformed_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_raw_cik_map_malformed_test_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -441,7 +432,10 @@ mod tests {
 
     #[test]
     fn cik_map_ragged_arity_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_arity_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_raw_cik_map_arity_test_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -464,7 +458,10 @@ mod tests {
 
     #[test]
     fn cik_map_empty_join_keys_are_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_empty_key_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_raw_cik_map_empty_key_test_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -485,7 +482,10 @@ mod tests {
 
     #[test]
     fn cik_map_conflicting_duplicates_are_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_conflict_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_raw_cik_map_conflict_test_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -497,12 +497,23 @@ mod tests {
         )
         .unwrap();
         assert!(load_cik_map(&path).is_err());
+        // Same CIK but different filed_date is also non-deterministic for
+        // CIK-major ordering, so it must abort too.
+        fs::write(
+            &path,
+            "ticker,cik,accession,filed_date,form,primary_document\n\
+             AAPL,320193,0001-01-000001,2024-02-02,10-K,doc.htm\n\
+             AAPL,320193,0001-01-000001,2024-03-03,10-K,doc.htm\n",
+        )
+        .unwrap();
+        assert!(load_cik_map(&path).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cik_map_zero_cik_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("tenk_raw_cik_map_zero_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tenk_raw_cik_map_zero_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");

@@ -640,7 +640,10 @@ mod tests {
     #[test]
     fn sanitize_tenk_dir_name_replaces_unsafe_chars() {
         assert_eq!(sanitize_tenk_dir_name("BF/A"), "BF_A");
-        assert_eq!(sanitize_tenk_dir_name("a:b*c?d\"e<f>g|h"), "a_b_c_d_e_f_g_h");
+        assert_eq!(
+            sanitize_tenk_dir_name("a:b*c?d\"e<f>g|h"),
+            "a_b_c_d_e_f_g_h"
+        );
         assert_eq!(sanitize_tenk_dir_name("a\\b"), "a_b");
         assert_eq!(sanitize_tenk_dir_name("a\x01b"), "a_b");
         assert_eq!(sanitize_tenk_dir_name("AAPL"), "AAPL");

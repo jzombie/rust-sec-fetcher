@@ -128,7 +128,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // form_type, the old offline behavior.
     let dir_str = dir.to_string_lossy().into_owned();
     let manifest_path = resolve_tenk_manifest_csv(Some(&dir_str));
-    let manifest = load_manifest(std::path::Path::new(&manifest_path));
+    // Strict manifest contract (shared with `tenk-raw-to-parquet`): a
+    // missing file yields blank cik/filed_date/form_type, while corrupt
+    // rows abort instead of silently degrading downstream joins.
+    let manifest = load_manifest(std::path::Path::new(&manifest_path))?;
     info!(
         "Manifest: {} tagged filing(s) loaded from {:?}",
         manifest.len(),
