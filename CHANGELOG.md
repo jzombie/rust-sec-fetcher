@@ -5,6 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0-alpha] - 2026-12-14
+
+### Added
+
+- Add nullable `cik` column to both 10-K Parquet datasets (second column in
+  `tenk_raw` and `tenk_itemized`): zero-padded 10-digit SEC identifier via new
+  `sec_fetcher_shared::normalize_cik` (blank → `NULL`; zero, non-numeric, or
+  over-long input aborts the export instead of shipping malformed IDs).
+- Add `sec_fetcher_shared::sanitize_tenk_dir_name` as the single on-disk
+  directory sanitizer shared by `pull-tenk-items`, the manifest keys, and both
+  Parquet exporters, so tickers like `BF/A` join instead of silently
+  producing NULLs.
+- Add deterministic CIK-major output ordering for Parquet shards
+  (`TenkRowOrder` / `cik_ordering` in `src/utils/tenk_parquet.rs`): rows sort
+  by `(cik, filed_date, accession, ticker)` with NULLS FIRST, keys precomputed
+  once in O(N) with zero per-comparison allocations or hash lookups. Ordering
+  sorts a small key table only — file bytes are never held in RAM for the
+  sort — so one issuer's filings cluster for Zstd compression and DuckDB/Polars
+  `cik` min/max pruning.
+- Add shared strict `.tenk_manifest.csv` loader
+  (`src/utils/tenk_manifest.rs`, `load_tenk_manifest`): one parser used by
+  `tenk-raw-to-parquet` and `tenk-parser-audit` so header and conflict rules
+  cannot drift between pipeline stages.
+- Document the offline 10-K corpus auditing pipeline (pull → audit → period
+  join → Parquet export) in the top-level `README.md`.
+
+### Changed
+
+- **Breaking:** the `tenk_raw` Parquet schema becomes
+  `(ticker_symbol, cik, accession_number, raw_text)` and `tenk_itemized`
+  becomes `(ticker_symbol, cik, accession_number, filed_date, form_type, fy,
+  fp, is_adequate, is_canonical, canonical_accession, item_1, item_7)`;
+  consumers reading by column position or a frozen column list must update.
+- Lower default Parquet shard target from 10 GiB to ~500 MB compressed for
+  Hugging Face Dataset Viewer compatibility (viewer scan limits truncate
+  larger shards); row groups stay capped at 64 MiB uncompressed so shards
+  remain previewable while holding many row groups.
+- Harden manifest and annotation CSV loading: strict record arity
+  (`flexible(false)`), all six `TENK_MANIFEST_HEADER` columns required,
+  empty join keys rejected, and duplicate keys with conflicting values error
+  instead of degrading silently. The itemized exporter falls back to a
+  missing periods CSV only on `NotFound` (stale/other I/O errors abort) and
+  treats conflicting duplicate period rows as errors.
+- Parallelize `tenk-parser-audit` with Rayon: filings parse in bounded
+  chunks across a dedicated pool (8 MiB worker stacks to survive html2text
+  DOM recursion) while CSV writes stay single-threaded in sorted-file order,
+  so output is byte-identical to the single-threaded implementation.
+- Extract the audit's oversized-file guard into a documented
+  `MAX_FILING_BYTES` constant and document expected `html2text` panic stderr
+  noise (caught via tag-strip fallback) plus per-chunk progress stalls on
+  15–20 MB filings in the parser, exporter, and audit docs.
+
 ## [0.7.0-alpha] - 2026-11-30
 
 ### Changed
