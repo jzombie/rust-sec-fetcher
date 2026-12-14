@@ -98,6 +98,13 @@ const PARSE_CHUNK_SIZE: usize = 16;
 /// instead.
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Files larger than this are never read into memory as text.
+///
+/// Known-binary exhibits (PDFs, images, zips) are skipped by extension,
+/// and this size guard catches accidentally matched large binaries. The
+/// largest observed 10-K is ~89 MB, so 100 MB covers the full corpus.
+const MAX_FILING_BYTES: u64 = 100 * 1024 * 1024;
+
 /// One processed filing: the finished CSV row plus the metadata the
 /// ordered write phase needs for logging and error counting.
 ///
@@ -154,10 +161,9 @@ fn process_one_file(
         .cloned()
         .unwrap_or_default();
 
-    // Skip known-binary exhibits without reading them into memory, plus a
-    // size guard against accidentally matched large binaries (max observed
-    // 10-K is ~89MB, so 100MB covers the full corpus).
-    if let Some(reason) = binary_skip_reason(file_path, 100 * 1024 * 1024) {
+    // Skip known-binary exhibits without reading them into memory (see
+    // `MAX_FILING_BYTES` for the size guard rationale).
+    if let Some(reason) = binary_skip_reason(file_path, MAX_FILING_BYTES) {
         let row = build_row(
             &ticker,
             &cik,
