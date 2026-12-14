@@ -32,6 +32,14 @@
 //! and atomically renamed on close, and stale `batch_*.parquet` shards are
 //! purged before writing.
 //!
+//! Operational notes: `html2text` panics on some malformed EDGAR documents
+//! (known upstream byte-index bug). These are caught and recovered via the
+//! tag-strip fallback, but the default panic hook still prints
+//! `thread '<unnamed>' panicked at html2text-…` lines to stderr —
+//! alarming but harmless; the affected filings still produce normal rows.
+//! Progress also prints per 32-filing chunk, so chunks holding several
+//! 15–20 MB filings show no output for minutes at a time.
+//!
 //! Peak RAM: one chunk of raw filings plus parsed sections, plus the
 //! 64 MiB row-group buffer.
 //!

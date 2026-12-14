@@ -19,6 +19,15 @@
 //!
 //! Defaults resolve from the shared data root; run with `--help` for paths.
 //!
+//! Operational notes: filings parse in parallel chunks with ordered CSV
+//! writes, so output is identical to a single-threaded run. `html2text`
+//! panics on some malformed EDGAR documents (known upstream byte-index
+//! bug); these are caught and recovered via the tag-strip fallback, but
+//! the default panic hook still prints
+//! `thread '<unnamed>' panicked at html2text-…` lines to stderr —
+//! alarming but harmless. Progress prints per chunk, so chunks holding
+//! several 15–20 MB filings show no output for minutes at a time.
+//!
 //! # Output columns
 //!
 //! Same columns originally produced by the old combined `pull-tenk-audit`
