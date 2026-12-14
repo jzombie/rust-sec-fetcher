@@ -1,7 +1,9 @@
 pub fn is_development_mode() -> bool {
-    std::env::var("CARGO_PROFILE")
-        .map(|profile| profile == "dev")
-        .unwrap_or(false)
+    is_development_profile(std::env::var("CARGO_PROFILE").ok().as_deref())
+}
+
+fn is_development_profile(profile: Option<&str>) -> bool {
+    profile == Some("dev")
 }
 
 #[cfg(test)]
@@ -10,21 +12,21 @@ mod tests {
 
     #[test]
     fn test_is_development_mode_default_false() {
-        // In test context, CARGO_PROFILE is not set to "dev"
-        assert!(!is_development_mode());
+        // Pure check: no profile (env unset) is not development mode.
+        // Tests must not mutate the shared `CARGO_PROFILE` process env:
+        // Rust runs tests on multiple threads and env vars are global,
+        // so set-then-remove races with parallel tests reading the same
+        // var (flaky failure observed on Windows CI).
+        assert!(!is_development_profile(None));
     }
 
     #[test]
     fn test_is_development_mode_with_dev_profile() {
-        unsafe { std::env::set_var("CARGO_PROFILE", "dev") };
-        assert!(is_development_mode());
-        unsafe { std::env::remove_var("CARGO_PROFILE") };
+        assert!(is_development_profile(Some("dev")));
     }
 
     #[test]
     fn test_is_development_mode_with_release_profile() {
-        unsafe { std::env::set_var("CARGO_PROFILE", "release") };
-        assert!(!is_development_mode());
-        unsafe { std::env::remove_var("CARGO_PROFILE") };
+        assert!(!is_development_profile(Some("release")));
     }
 }
