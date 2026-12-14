@@ -4750,6 +4750,7 @@ version = "0.7.0-alpha"
 dependencies = [
  "clap",
  "csv",
+ "rayon",
  "sec-fetcher",
  "sec-fetcher-shared",
  "strum",

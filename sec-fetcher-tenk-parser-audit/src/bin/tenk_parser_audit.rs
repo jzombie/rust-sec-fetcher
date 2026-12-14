@@ -42,6 +42,7 @@
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use csv::WriterBuilder;
+use rayon::prelude::*;
 use sec_fetcher::{
     enums::TenKItem,
     parsers::{
@@ -80,6 +81,173 @@ struct Args {
     /// broad default won't load them into memory as strings.
     #[arg(long, short = 'p', default_value = "*")]
     pattern: String,
+}
+
+/// Filings parsed per parallel chunk: bounds peak RAM (raw text plus all
+/// extracted sections for a few large filings) while keeping all cores
+/// busy. Workers return finished CSV rows, so only one chunk of sections
+/// is ever alive at once.
+const PARSE_CHUNK_SIZE: usize = 16;
+
+/// Worker thread stack for the dedicated parse pool.
+/// `extract_sections_from_document` runs html5ever DOM construction plus
+/// html2text layout recursion, which assumes a main-thread-sized stack
+/// budget (see `LARGE_FILE_BYTES` in `parse_10k_sections`). Rayon worker
+/// threads default to small OS stacks that overflow on deeply nested
+/// filings, aborting the process, so parsing runs on this explicit budget
+/// instead.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// One processed filing: the finished CSV row plus the metadata the
+/// ordered write phase needs for logging and error counting.
+///
+/// Row assembly lives entirely in [`process_one_file`] — the exact
+/// single-threaded logic, factored out — so parallel parsing cannot change
+/// CSV output: workers are a pure function of (file bytes, manifest,
+/// item keys), and rows are written in sorted-file order.
+struct AuditedFiling {
+    /// Finished CSV record, as written.
+    row: Vec<String>,
+    /// True when the filing counts toward the error summary (binary skip,
+    /// unreadable file, or unparsable document).
+    failed: bool,
+    /// `relative` display path, for ordered progress logging.
+    relative: String,
+    /// Item count from a successful parse, for ordered logging.
+    item_count: Option<usize>,
+    /// `parse: ...` message from a failed parse, for ordered logging.
+    parse_error: Option<String>,
+}
+
+/// Process one filing into its CSV row: manifest tagging, binary/read
+/// guards, section extraction, and row assembly.
+///
+/// Pure function of its inputs (no shared mutable state), so it runs on
+/// any thread with byte-identical results. Mirrors the historical
+/// single-threaded loop step for step.
+fn process_one_file(
+    file_path: &std::path::Path,
+    dir: &std::path::Path,
+    manifest: &HashMap<(String, String), (String, String, String)>,
+    item_keys: &[String],
+) -> AuditedFiling {
+    use sec_fetcher_tenk_parser_audit::ManifestEntry;
+
+    let relative = file_path
+        .strip_prefix(dir)
+        .unwrap_or(file_path)
+        .display()
+        .to_string();
+
+    let ticker = guess_ticker(file_path, dir);
+    let accession = guess_accession(file_path);
+
+    // Tag from the pull manifest when available; blanks otherwise.
+    // Keys are normalized at the boundary (sanitized ticker, normalized
+    // accession) to match `load_manifest`, so dash/padding/case variants
+    // on either side still join.
+    let (cik, filed_date, form_type): ManifestEntry = manifest
+        .get(&(
+            sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
+            normalize_accession(&accession),
+        ))
+        .cloned()
+        .unwrap_or_default();
+
+    // Skip known-binary exhibits without reading them into memory, plus a
+    // size guard against accidentally matched large binaries (max observed
+    // 10-K is ~89MB, so 100MB covers the full corpus).
+    if let Some(reason) = binary_skip_reason(file_path, 100 * 1024 * 1024) {
+        let row = build_row(
+            &ticker,
+            &cik,
+            &accession,
+            &filed_date,
+            &form_type,
+            item_keys,
+            "",
+            None,
+            false,
+            &reason,
+        );
+        return AuditedFiling {
+            row,
+            failed: true,
+            relative,
+            item_count: None,
+            parse_error: None,
+        };
+    }
+
+    let raw = match std::fs::read_to_string(file_path) {
+        Ok(text) => text,
+        Err(e) => {
+            let row = build_row(
+                &ticker,
+                &cik,
+                &accession,
+                &filed_date,
+                &form_type,
+                item_keys,
+                "",
+                None,
+                false,
+                &format!("read: {e}"),
+            );
+            return AuditedFiling {
+                row,
+                failed: true,
+                relative,
+                item_count: None,
+                parse_error: None,
+            };
+        }
+    };
+
+    let (sections_map, err_msg, item_count) = match extract_sections_from_document(&raw) {
+        Ok(sections) => {
+            let n = sections.keys().count();
+
+            // Convert TenKSections → HashMap<String, String> for the
+            // generic audit library.
+            let map: HashMap<String, String> = sections
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            (Some(map), String::new(), Some(n))
+        }
+        Err(e) => {
+            let msg = format!("parse: {e}");
+            (None, msg, None)
+        }
+    };
+
+    let is_adequate = is_adequate_for(sections_map.as_ref());
+
+    let items_found = items_found_str(sections_map.as_ref(), item_keys);
+
+    let failed = sections_map.is_none();
+    let parse_error = if failed { Some(err_msg.clone()) } else { None };
+
+    let row = build_row(
+        &ticker,
+        &cik,
+        &accession,
+        &filed_date,
+        &form_type,
+        item_keys,
+        &items_found,
+        sections_map.as_ref(),
+        is_adequate,
+        &err_msg,
+    );
+    AuditedFiling {
+        row,
+        failed,
+        relative,
+        item_count,
+        parse_error,
+    }
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -162,116 +330,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writer.write_record(&header)?;
 
     // ── Process each file ─────────────────────────────────────────────────────
+    //
+    // Parsing is CPU-bound (`html2text` rendering per filing), so filings
+    // are parsed in bounded parallel chunks across all cores while writes
+    // stay single-threaded in sorted-file order. `process_one_file` is a
+    // pure function of (file bytes, manifest, item keys), so CSV output is
+    // byte-identical to the historical single-threaded loop — only log
+    // lines move from parse time to (ordered) write time.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .stack_size(WORKER_STACK_BYTES)
+        .build()?;
 
     let mut errors = 0usize;
+    let mut done = 0usize;
 
-    for (i, file_path) in all_files.iter().enumerate() {
-        let relative = file_path
-            .strip_prefix(&dir)
-            .unwrap_or(file_path)
-            .display()
-            .to_string();
+    for chunk in all_files.chunks(PARSE_CHUNK_SIZE) {
+        let processed: Vec<AuditedFiling> = pool.install(|| {
+            chunk
+                .par_iter()
+                .map(|file_path| process_one_file(file_path, &dir, &manifest, &item_keys))
+                .collect()
+        });
 
-        info!("[{}/{}] {}", i + 1, total, relative);
+        for filing in processed {
+            info!("[{}/{}] {}", done + 1, total, filing.relative);
+            if let Some(msg) = &filing.parse_error {
+                error!("  {}: {}", filing.relative, msg);
+            } else if let Some(n) = filing.item_count {
+                info!("  {} — {} items", filing.relative, n);
+            }
+            writer.write_record(&filing.row)?;
 
-        let ticker = guess_ticker(file_path, &dir);
-        let accession = guess_accession(file_path);
-
-        // Tag from the pull manifest when available; blanks otherwise.
-        // Keys are normalized at the boundary (sanitized ticker, normalized
-        // accession) to match `load_manifest`, so dash/padding/case variants
-        // on either side still join.
-        let (cik, filed_date, form_type) = manifest
-            .get(&(
-                sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
-                normalize_accession(&accession),
-            ))
-            .cloned()
-            .unwrap_or_default();
-
-        // Skip known-binary exhibits without reading them into memory, plus a
-        // size guard against accidentally matched large binaries (max observed
-        // 10-K is ~89MB, so 100MB covers the full corpus).
-        let skip_reason = binary_skip_reason(file_path, 100 * 1024 * 1024);
-        if let Some(reason) = skip_reason {
-            let row = build_row(
-                &ticker,
-                &cik,
-                &accession,
-                &filed_date,
-                &form_type,
-                &item_keys,
-                "",
-                None,
-                false,
-                &reason,
-            );
-            writer.write_record(&row)?;
-            errors += 1;
-            continue;
-        }
-
-        let raw = match std::fs::read_to_string(file_path) {
-            Ok(text) => text,
-            Err(e) => {
-                let row = build_row(
-                    &ticker,
-                    &cik,
-                    &accession,
-                    &filed_date,
-                    &form_type,
-                    &item_keys,
-                    "",
-                    None,
-                    false,
-                    &format!("read: {}", e),
-                );
-                writer.write_record(&row)?;
+            if filing.failed {
                 errors += 1;
-                continue;
             }
-        };
-
-        let (sections_map, err_msg) = match extract_sections_from_document(&raw) {
-            Ok(sections) => {
-                let n = sections.keys().count();
-                info!("  {} — {} items", relative, n);
-
-                // Convert TenKSections → HashMap<String, String> for the
-                // generic audit library.
-                let map: HashMap<String, String> = sections
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect();
-                (Some(map), String::new())
-            }
-            Err(e) => {
-                let msg = format!("parse: {}", e);
-                error!("  {}: {}", relative, msg);
-                (None, msg)
-            }
-        };
-
-        let is_adequate = is_adequate_for(sections_map.as_ref());
-
-        let items_found = items_found_str(sections_map.as_ref(), &item_keys);
-
-        let row = build_row(
-            &ticker,
-            &cik,
-            &accession,
-            &filed_date,
-            &form_type,
-            &item_keys,
-            &items_found,
-            sections_map.as_ref(),
-            is_adequate,
-            &err_msg,
-        );
-        writer.write_record(&row)?;
-
-        if sections_map.is_none() {
-            errors += 1;
+            done += 1;
         }
     }
 
@@ -417,5 +510,47 @@ mod tests {
         sections.insert("item_1".to_string(), "b".to_string());
         assert_eq!(items_found_str(Some(&sections), &keys), "item_1;item_7");
         assert_eq!(items_found_str(None, &keys), "");
+    }
+
+    #[test]
+    fn process_one_file_is_deterministic_and_order_stable() {
+        use strum::IntoEnumIterator;
+
+        let dir =
+            std::env::temp_dir().join(format!("tenk_audit_parallel_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("AAA")).unwrap();
+        // Plain-text filing (SGML path): fast and fully deterministic.
+        std::fs::write(dir.join("AAA").join("f1.txt"), "no items here").unwrap();
+        std::fs::write(dir.join("AAA").join("f2.txt"), "no items here").unwrap();
+        // Binary exhibit: exercises the skip path.
+        std::fs::write(dir.join("AAA").join("exhibit.pdf"), "%PDF-1.4").unwrap();
+
+        let item_keys: Vec<String> = TenKItem::iter().map(|i| i.map_key()).collect();
+        let manifest: HashMap<(String, String), (String, String, String)> = HashMap::new();
+        let files = [
+            dir.join("AAA").join("f1.txt"),
+            dir.join("AAA").join("f2.txt"),
+            dir.join("AAA").join("exhibit.pdf"),
+        ];
+
+        // Same input twice → byte-identical rows (thread-safe purity).
+        let first: Vec<Vec<String>> = files
+            .iter()
+            .map(|p| process_one_file(p, &dir, &manifest, &item_keys).row)
+            .collect();
+        let second: Vec<Vec<String>> = files
+            .iter()
+            .map(|p| process_one_file(p, &dir, &manifest, &item_keys).row)
+            .collect();
+        assert_eq!(first, second);
+        // Every row has one cell per header column, in header order.
+        let header = header_columns(&item_keys);
+        for row in &first {
+            assert_eq!(row.len(), header.len());
+        }
+        // The binary exhibit row carries its skip reason in `error`.
+        assert!(first[2].last().unwrap().starts_with("skip: binary"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
