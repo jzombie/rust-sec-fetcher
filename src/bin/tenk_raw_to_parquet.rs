@@ -217,7 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let text = decode_lossy(bytes);
         let (cik, _) = cik_map
             .get(&(
-                sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
+                sec_fetcher_shared::sanitize_path_component(ticker.trim()),
                 sec_fetcher_shared::normalize_accession(accession),
             ))
             .cloned()

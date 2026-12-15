@@ -40,6 +40,7 @@ use sec_fetcher::{
     config::ConfigManager,
     network::{SecClient, fetch_10k_filings, fetch_best_10k_document, fetch_company_tickers},
 };
+use sec_fetcher_shared::sanitize_path_component;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -210,9 +211,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let manifest_rows: Vec<ManifestRow> = filings
                         .iter()
                         .map(|filing| ManifestRow {
-                            ticker: sanitize_dir_name(&ticker),
+                            ticker: sanitize_path_component(&ticker),
                             cik: cik_str.clone(),
-                            accession: sanitize_dir_name(
+                            accession: sanitize_path_component(
                                 &filing.accession_number.to_string(),
                             ),
                             filed_date: filing
@@ -245,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && filing.form.trim().to_ascii_uppercase().ends_with("/A")
                         {
                             if prune_amendments {
-                                prune_stems.insert(sanitize_dir_name(&acc));
+                                prune_stems.insert(sanitize_path_component(&acc));
                             }
                             skipped += 1;
                             info!(
@@ -256,12 +257,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
 
                         // Determine filename on disk.
-                        let ticker_dir = output_dir.join(sanitize_dir_name(&ticker));
+                        let ticker_dir = output_dir.join(sanitize_path_component(&ticker));
                         let ext = std::path::Path::new(&filing.primary_document)
                             .extension()
                             .and_then(|e| e.to_str())
                             .unwrap_or("txt");
-                        let dest = ticker_dir.join(format!("{}.{}", sanitize_dir_name(&acc), ext));
+                        let dest = ticker_dir.join(format!("{}.{}", sanitize_path_component(&acc), ext));
 
                         // Skip if already downloaded.
                         if dest.exists() {
@@ -312,7 +313,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // after all downloads so a mid-loop `remove_dir` can never
                     // force later filings to recreate the directory.
                     if !prune_stems.is_empty() {
-                        let ticker_dir = output_dir.join(sanitize_dir_name(&ticker));
+                        let ticker_dir = output_dir.join(sanitize_path_component(&ticker));
                         if ticker_dir.is_dir()
                             && let Ok(entries) = std::fs::read_dir(&ticker_dir)
                         {
@@ -402,15 +403,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_dir,
     );
     Ok(())
-}
-
-/// Replace characters unsafe for filesystem paths with `_`.
-///
-/// Delegates to [`sec_fetcher_shared::sanitize_tenk_dir_name`] so the
-/// pull-side writer, manifest keys, and Parquet exporters share one
-/// sanitizer instead of drifting.
-fn sanitize_dir_name(name: &str) -> String {
-    sec_fetcher_shared::sanitize_tenk_dir_name(name)
 }
 
 // ── Manifest read / merge / write ─────────────────────────────────────────────
@@ -634,7 +626,7 @@ mod manifest_tests {
         // Tickers with path-unsafe chars (e.g. "BF/A") live on disk under
         // sanitized names; manifest keys must use the same form or the
         // auditor's path-derived lookup silently misses.
-        assert_eq!(sanitize_dir_name("BF/A"), "BF_A");
+        assert_eq!(sanitize_path_component("BF/A"), "BF_A");
         let dir = std::env::temp_dir().join(format!(
             "tenk_manifest_test_sanitize_{}",
             std::process::id()
@@ -642,9 +634,9 @@ mod manifest_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("manifest.csv");
         let r = ManifestRow {
-            ticker: sanitize_dir_name("BF/A"),
+            ticker: sanitize_path_component("BF/A"),
             cik: "1".into(),
-            accession: sanitize_dir_name("0001-23-000001"),
+            accession: sanitize_path_component("0001-23-000001"),
             filed_date: "2024-01-01".into(),
             form: "10-K".into(),
             primary_document: "doc.htm".into(),
@@ -674,14 +666,5 @@ mod manifest_tests {
             "temp file must be renamed away"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn sanitize_replaces_unsafe_and_control_chars() {
-        assert_eq!(sanitize_dir_name("BF/A"), "BF_A");
-        assert_eq!(sanitize_dir_name("a:b*c?d\"e<f>g|h"), "a_b_c_d_e_f_g_h");
-        assert_eq!(sanitize_dir_name("a\\b"), "a_b");
-        assert_eq!(sanitize_dir_name("a\x01b"), "a_b");
-        assert_eq!(sanitize_dir_name("AAPL"), "AAPL");
     }
 }

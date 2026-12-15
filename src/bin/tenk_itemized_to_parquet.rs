@@ -225,7 +225,7 @@ fn load_annotations(
         // the export instead of shipping bad identifiers to Hugging Face.
         let cik = sec_fetcher_shared::normalize_cik(get(cik_idx))
             .map_err(|e| format!("periods CSV row has {e}"))?;
-        let ticker = sec_fetcher_shared::sanitize_tenk_dir_name(get(ticker_idx).trim());
+        let ticker = sec_fetcher_shared::sanitize_path_component(get(ticker_idx).trim());
         if ticker.is_empty() {
             return Err("periods CSV row has empty ticker".into());
         }
@@ -496,7 +496,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("WARN: parse error for {ticker}/{accession}");
             }
             let key = (
-                sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
+                sec_fetcher_shared::sanitize_path_component(ticker.trim()),
                 sec_fetcher_shared::normalize_accession(&accession),
             );
             let ann = match annotations.get(&key) {

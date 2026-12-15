@@ -178,11 +178,11 @@ pub fn cik_ordering<'m, F>(files: &[(String, String, PathBuf)], lookup: F) -> Ve
 where
     F: Fn(&(String, String)) -> (Option<&'m str>, Option<&'m str>),
 {
-    use sec_fetcher_shared::{normalize_accession, sanitize_tenk_dir_name};
+    use sec_fetcher_shared::{normalize_accession, sanitize_path_component};
     let mut keys: Vec<TenkRowOrder> = Vec::with_capacity(files.len());
     for (ticker, accession, _) in files {
         let key = (
-            sanitize_tenk_dir_name(ticker.trim()),
+            sanitize_path_component(ticker.trim()),
             normalize_accession(accession),
         );
         // One lookup per filing (O(N) total). Sorting below compares

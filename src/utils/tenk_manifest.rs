@@ -11,7 +11,7 @@
 //! * Header must contain every [`TENK_MANIFEST_HEADER`] column; anything
 //!   missing is an error. Column order does not matter.
 //! * Keys are `(sanitized ticker, normalized accession)` via
-//!   [`sanitize_tenk_dir_name`] and [`normalize_accession`], so `BF/A`
+//!   [`sanitize_path_component`] and [`normalize_accession`], so `BF/A`
 //!   matches the `BF_A` directory and dash/padding/case variants converge.
 //! * Empty join keys are errors.
 //! * CIKs normalize via [`normalize_cik`]: blank stays `None`, valid values
@@ -22,7 +22,7 @@
 //!   blank annotations); every other I/O or parse failure propagates.
 //!
 //! [`TENK_MANIFEST_HEADER`]: sec_fetcher_shared::TENK_MANIFEST_HEADER
-//! [`sanitize_tenk_dir_name`]: sec_fetcher_shared::sanitize_tenk_dir_name
+//! [`sanitize_path_component`]: sec_fetcher_shared::sanitize_path_component
 //! [`normalize_accession`]: sec_fetcher_shared::normalize_accession
 //! [`normalize_cik`]: sec_fetcher_shared::normalize_cik
 
@@ -56,7 +56,7 @@ pub fn load_tenk_manifest(path: &Path) -> Result<TenkManifestMap, Box<dyn std::e
     use sec_fetcher_shared::{
         TENK_MANIFEST_COL_ACCESSION, TENK_MANIFEST_COL_CIK, TENK_MANIFEST_COL_FILED_DATE,
         TENK_MANIFEST_COL_FORM, TENK_MANIFEST_COL_PRIMARY_DOCUMENT, TENK_MANIFEST_COL_TICKER,
-        normalize_accession, normalize_cik, sanitize_tenk_dir_name,
+        normalize_accession, normalize_cik, sanitize_path_component,
     };
     let mut map = TenkManifestMap::new();
     let mut rdr = match csv::ReaderBuilder::new()
@@ -93,7 +93,7 @@ pub fn load_tenk_manifest(path: &Path) -> Result<TenkManifestMap, Box<dyn std::e
     for result in rdr.records() {
         let record = result?;
         let get = |idx: usize| record.get(idx).unwrap_or_default();
-        let ticker = sanitize_tenk_dir_name(get(ticker_idx).trim());
+        let ticker = sanitize_path_component(get(ticker_idx).trim());
         if ticker.is_empty() {
             return Err("manifest CSV row has empty ticker".into());
         }

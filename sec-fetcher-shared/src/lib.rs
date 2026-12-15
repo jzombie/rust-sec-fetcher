@@ -229,33 +229,45 @@ pub fn normalize_accession(acc: &str) -> String {
         .collect()
 }
 
-/// Replace characters unsafe for filesystem paths with `_`.
+/// Replace characters unsafe for a single filesystem path component with `_`.
 ///
-/// Single source of truth for the on-disk `tenk_items/<TICKER>/` directory
-/// sanitization. `pull-tenk-items` writes directories with this function,
-/// the manifest stores the sanitized ticker, and the Parquet exporters apply
-/// it when joining manifest keys against directory names — otherwise
-/// tickers with path separators (`BF/A` → `BF_A`, Windows-reserved
-/// characters, ASCII control codes) silently miss and emit NULLs.
+/// Single source of truth for on-disk path sanitization. `pull-tenk-items`
+/// writes `tenk_items/<TICKER>/` directories with this function, the manifest
+/// stores the sanitized ticker, and the Parquet exporters apply it when
+/// joining manifest keys against directory names — otherwise tickers with
+/// path separators (`BF/A` → `BF_A`, Windows-reserved characters, ASCII
+/// control codes) silently miss and emit NULLs. It is also used for
+/// accession file stems, which share the same unsafe-character set.
 ///
 /// Note: `.` is filesystem-safe and is preserved (`BRK.B` stays `BRK.B`);
 /// only `\`, `/`, `:`, `*`, `?`, `"`, `<`, `>`, `|`, and control codes map
-/// to `_`.
+/// to `_`. The exact components `"."` and `".."` are remapped to `"_"` and
+/// `"__"` — they pass character substitution unchanged but would otherwise
+/// resolve to the current or parent directory when joined onto an output
+/// dir.
 ///
 /// ```
-/// use sec_fetcher_shared::sanitize_tenk_dir_name;
-/// assert_eq!(sanitize_tenk_dir_name("BF/A"), "BF_A");
-/// assert_eq!(sanitize_tenk_dir_name("BRK.B"), "BRK.B");
-/// assert_eq!(sanitize_tenk_dir_name("AAPL"), "AAPL");
+/// use sec_fetcher_shared::sanitize_path_component;
+/// assert_eq!(sanitize_path_component("BF/A"), "BF_A");
+/// assert_eq!(sanitize_path_component("BRK.B"), "BRK.B");
+/// assert_eq!(sanitize_path_component("AAPL"), "AAPL");
+/// assert_eq!(sanitize_path_component("."), "_");
+/// assert_eq!(sanitize_path_component(".."), "__");
 /// ```
-pub fn sanitize_tenk_dir_name(name: &str) -> String {
-    name.chars()
+pub fn sanitize_path_component(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
         .map(|c| match c {
             '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_control() => '_',
             c => c,
         })
-        .collect()
+        .collect();
+    match sanitized.as_str() {
+        "." => "_".to_string(),
+        ".." => "__".to_string(),
+        _ => sanitized,
+    }
 }
 
 /// Normalize a raw CIK cell into a zero-padded 10-digit SEC identifier.
@@ -638,21 +650,27 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_tenk_dir_name_replaces_unsafe_chars() {
-        assert_eq!(sanitize_tenk_dir_name("BF/A"), "BF_A");
+    fn sanitize_path_component_replaces_unsafe_chars() {
+        assert_eq!(sanitize_path_component("BF/A"), "BF_A");
         assert_eq!(
-            sanitize_tenk_dir_name("a:b*c?d\"e<f>g|h"),
+            sanitize_path_component("a:b*c?d\"e<f>g|h"),
             "a_b_c_d_e_f_g_h"
         );
-        assert_eq!(sanitize_tenk_dir_name("a\\b"), "a_b");
-        assert_eq!(sanitize_tenk_dir_name("a\x01b"), "a_b");
-        assert_eq!(sanitize_tenk_dir_name("AAPL"), "AAPL");
+        assert_eq!(sanitize_path_component("a\\b"), "a_b");
+        assert_eq!(sanitize_path_component("a\x01b"), "a_b");
+        assert_eq!(sanitize_path_component("AAPL"), "AAPL");
     }
 
     #[test]
-    fn sanitize_tenk_dir_name_preserves_dots() {
-        assert_eq!(sanitize_tenk_dir_name("BRK.B"), "BRK.B");
-        assert_eq!(sanitize_tenk_dir_name("BRK-B"), "BRK-B");
+    fn sanitize_path_component_preserves_dots() {
+        assert_eq!(sanitize_path_component("BRK.B"), "BRK.B");
+        assert_eq!(sanitize_path_component("BRK-B"), "BRK-B");
+    }
+
+    #[test]
+    fn sanitize_path_component_neutralizes_dot_components() {
+        assert_eq!(sanitize_path_component("."), "_");
+        assert_eq!(sanitize_path_component(".."), "__");
     }
 }
 

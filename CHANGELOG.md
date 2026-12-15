@@ -13,9 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tenk_raw` and `tenk_itemized`): zero-padded 10-digit SEC identifier via new
   `sec_fetcher_shared::normalize_cik` (blank → `NULL`; zero, non-numeric, or
   over-long input aborts the export instead of shipping malformed IDs).
-- Add `sec_fetcher_shared::sanitize_tenk_dir_name` as the single on-disk
-  directory sanitizer shared by `pull-tenk-items`, the manifest keys, and both
-  Parquet exporters, so tickers like `BF/A` join instead of silently
+- Add `sec_fetcher_shared::sanitize_path_component` as the single
+  path-segment sanitizer shared by `pull-tenk-items`, the manifest keys, and
+  both Parquet exporters, so tickers like `BF/A` join instead of silently
   producing NULLs.
 - Add deterministic CIK-major output ordering for Parquet shards
   (`TenkRowOrder` / `cik_ordering` in `src/utils/tenk_parquet.rs`): rows sort

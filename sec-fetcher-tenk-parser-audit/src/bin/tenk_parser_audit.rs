@@ -164,7 +164,7 @@ fn process_one_file(
     // on either side still join.
     let (cik, filed_date, form_type): ManifestEntry = manifest
         .get(&(
-            sec_fetcher_shared::sanitize_tenk_dir_name(ticker.trim()),
+            sec_fetcher_shared::sanitize_path_component(ticker.trim()),
             normalize_accession(&accession),
         ))
         .cloned()
