@@ -229,57 +229,20 @@ pub type ManifestEntry = (String, String, String);
 /// Load the accession→form manifest written by `pull-tenk-items`
 /// (`.tenk_manifest.csv`), keyed by `(ticker, accession_number)`.
 ///
-/// Parsed with the `csv` crate (not line-splitting): fields may contain
-/// quoted commas, quotes, or embedded newlines. Keys are normalized at the
-/// boundary — ticker trimmed, accession via [`normalize_accession`] — so
-/// they match path-derived lookups regardless of dash/padding/case form.
-/// Columns resolve by header name (shared `TENK_MANIFEST_COL_*`), so column
-/// order doesn't matter. Returns an empty map when the file is missing or
-/// unreadable — callers fall back to blank `cik` / `filed_date` /
-/// `form_type` columns, preserving the old offline behavior. Malformed
-/// lines are skipped. Only the six manifest columns are read; extra
-/// columns are ignored.
-pub fn load_manifest(path: &Path) -> HashMap<(String, String), ManifestEntry> {
-    use sec_fetcher_shared::{
-        TENK_MANIFEST_COL_ACCESSION, TENK_MANIFEST_COL_CIK, TENK_MANIFEST_COL_FILED_DATE,
-        TENK_MANIFEST_COL_FORM, TENK_MANIFEST_COL_TICKER,
-    };
-    let mut map = HashMap::new();
-    let Ok(mut rdr) = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(true)
-        .from_path(path)
-    else {
-        return map;
-    };
-    let Ok(headers) = rdr.headers().cloned() else {
-        return map;
-    };
-    let find = |name: &str| headers.iter().position(|h| h == name);
-    let (Some(ticker_idx), Some(cik_idx), Some(acc_idx), Some(filed_idx), Some(form_idx)) = (
-        find(TENK_MANIFEST_COL_TICKER),
-        find(TENK_MANIFEST_COL_CIK),
-        find(TENK_MANIFEST_COL_ACCESSION),
-        find(TENK_MANIFEST_COL_FILED_DATE),
-        find(TENK_MANIFEST_COL_FORM),
-    ) else {
-        return map;
-    };
-    for record in rdr.records().flatten() {
-        let get = |idx: usize| record.get(idx).unwrap_or_default();
-        map.insert(
-            (
-                get(ticker_idx).trim().to_string(),
-                normalize_accession(get(acc_idx)),
-            ),
-            (
-                get(cik_idx).to_string(),
-                get(filed_idx).to_string(),
-                get(form_idx).to_string(),
-            ),
-        );
-    }
-    map
+/// Delegates to the shared
+/// [`sec_fetcher::utils::tenk_manifest::load_tenk_manifest`] parser so the
+/// header and duplicate-conflict contract is identical to
+/// `tenk-raw-to-parquet` by construction. Blank CIKs are kept as empty
+/// strings; a missing file yields an empty map (blank `cik` / `filed_date`
+/// / `form_type`); every other failure propagates.
+pub fn load_manifest(
+    path: &Path,
+) -> Result<HashMap<(String, String), ManifestEntry>, Box<dyn std::error::Error>> {
+    let full = sec_fetcher::utils::tenk_manifest::load_tenk_manifest(path)?;
+    Ok(full
+        .into_iter()
+        .map(|(k, v)| (k, (v.cik.unwrap_or_default(), v.filed_date, v.form)))
+        .collect())
 }
 
 // ── Accession→period join (amendment grouping) ───────────────────────────────
@@ -427,7 +390,7 @@ mod period_tests {
 
     #[test]
     fn period_map_loads_by_header_name() {
-        let dir = std::env::temp_dir().join("tenk_period_map_test");
+        let dir = std::env::temp_dir().join(format!("tenk_period_map_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Columns deliberately out of order; extra tag columns present.
@@ -590,7 +553,10 @@ mod coverage_tests {
 
     #[test]
     fn collect_files_filters_hidden_and_pattern_case_insensitively() {
-        let dir = std::env::temp_dir().join("tenk_audit_collect_files_test");
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_audit_collect_files_test_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("AAPL")).unwrap();
         std::fs::write(dir.join("AAPL").join("a.HTM"), "a").unwrap();
@@ -624,13 +590,14 @@ mod manifest_tests {
 
     #[test]
     fn missing_manifest_loads_empty() {
-        let map = load_manifest(Path::new("/nonexistent-xyz/.tenk_manifest.csv"));
+        let map = load_manifest(Path::new("/nonexistent-xyz/.tenk_manifest.csv")).unwrap();
         assert!(map.is_empty());
     }
 
     #[test]
     fn manifest_lookup_by_ticker_and_accession() {
-        let dir = std::env::temp_dir().join("tenk_audit_manifest_test");
+        let dir =
+            std::env::temp_dir().join(format!("tenk_audit_manifest_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -641,7 +608,7 @@ mod manifest_tests {
              ABCB,70732,0001193125-07-251748,2007-11-29,10-K/A,d10ka.htm\n",
         )
         .unwrap();
-        let map = load_manifest(&path);
+        let map = load_manifest(&path).unwrap();
         assert_eq!(map.len(), 2);
         assert_eq!(
             map[&(
@@ -649,7 +616,7 @@ mod manifest_tests {
                 normalize_accession("0000007084-05-000350")
             )],
             (
-                "7084".to_string(),
+                "0000007084".to_string(),
                 "2005-08-12".to_string(),
                 "10-K".to_string()
             )
@@ -671,7 +638,10 @@ mod manifest_tests {
         // Undashed, padded, and dashed inputs must all land on one key —
         // this is the production-grade guarantee: no silent misses from
         // format variants on either side of the join.
-        let dir = std::env::temp_dir().join("tenk_audit_manifest_formats");
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_audit_manifest_formats_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -681,7 +651,7 @@ mod manifest_tests {
              \"  ADM \",7084,000000708405000350,2005-08-12,10-K,adm10kfy05.htm\n",
         )
         .unwrap();
-        let map = load_manifest(&path);
+        let map = load_manifest(&path).unwrap();
         assert_eq!(map.len(), 1);
         // Dashed lookup (what `guess_accession` yields from filenames).
         assert!(map.contains_key(&(
@@ -700,7 +670,10 @@ mod manifest_tests {
     fn manifest_survives_quoted_multiline_field() {
         // A line-splitting parser fractures this record and drops it; the
         // `csv` reader must decode the embedded newline inside quotes.
-        let dir = std::env::temp_dir().join("tenk_audit_manifest_multiline");
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_audit_manifest_multiline_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tenk_manifest.csv");
@@ -710,7 +683,7 @@ mod manifest_tests {
              ADM,7084,0000007084-05-000350,2005-08-12,10-K,\"doc\nname.htm\"\n",
         )
         .unwrap();
-        let map = load_manifest(&path);
+        let map = load_manifest(&path).unwrap();
         assert_eq!(map.len(), 1);
         assert_eq!(
             map[&(
@@ -720,6 +693,117 @@ mod manifest_tests {
                 .2,
             "10-K"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_manifest(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let path = dir.join(".tenk_manifest.csv");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn manifest_invalid_cik_is_an_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_audit_manifest_bad_cik_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\nAAPL,12AB34,0001,2024-02-02,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\nAAPL,0,0001,2024-02-02,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_ragged_arity_is_an_error() {
+        let dir =
+            std::env::temp_dir().join(format!("tenk_audit_manifest_arity_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\nAAPL,320193\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_empty_join_keys_are_an_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_audit_manifest_empty_key_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\n,320193,0001,2024-02-02,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\nAAPL,320193,,2024-02-02,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_conflicting_duplicates_are_an_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "tenk_audit_manifest_conflict_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Conflicting CIK.
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\n\
+             AAPL,320193,0001,2024-02-02,10-K,doc.htm\n\
+             AAPL,1090872,0001,2024-02-02,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        // Same CIK but conflicting filed_date is also non-deterministic.
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\n\
+             AAPL,320193,0001,2024-02-02,10-K,doc.htm\n\
+             AAPL,320193,0001,2024-03-03,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
+        // Byte-identical duplicate rows stay idempotent.
+        let path = write_manifest(
+            &dir,
+            "ticker,cik,accession,filed_date,form,primary_document\n\
+             AAPL,320193,0001,2024-02-02,10-K,doc.htm\n\
+             AAPL,320193,0001,2024-02-02,10-K,doc.htm\n",
+        );
+        assert_eq!(load_manifest(&path).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_missing_column_is_an_error() {
+        let dir =
+            std::env::temp_dir().join(format!("tenk_audit_manifest_no_col_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_manifest(
+            &dir,
+            "ticker,accession,filed_date,form,primary_document\nAAPL,0001,2024-02-02,10-K,doc.htm\n",
+        );
+        assert!(load_manifest(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

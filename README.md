@@ -371,6 +371,41 @@ cargo run --example us_gaap_search -- NetIncomeLoss --max-values 5
 cargo run --example us_gaap_column_stats
 ```
 
+### 10-K corpus auditing (offline)
+
+The 10-K pipeline pulls raw filings, audits the section parser, joins fiscal
+periods, and exports Parquet shards. All stages are offline after the initial
+pull and live under `data/` (see
+`sec-fetcher-tenk-parser-audit/README.md` for the full contract):
+
+```sh
+# 1. Pull 10-K / 10-K405 (+ amendments) into data/tenk_items/<TICKER>/
+#    plus data/tenk_items/.tenk_manifest.csv
+cargo run --release --bin pull-tenk-items
+
+# 2. Audit the parser: data/tenk_audit.csv (one row per filing,
+#    adequate when item_1_chars >= 400 AND item_7_chars >= 2000)
+cargo run -p sec-fetcher-tenk-parser-audit --bin tenk-parser-audit --release
+
+# 3. Join fiscal identity: data/tenk_audit_periods.csv
+#    (appends fy, fp, period_key, is_canonical, canonical_accession,
+#    join_status, superseded_by, pairing_rule)
+cargo run -p sec-fetcher-tenk-parser-audit --bin tenk-period-join --release
+
+# 4. Export Parquet shards for upload:
+#    hf_upload_folder/tenk_raw/ (ticker_symbol, cik, accession_number, raw_text)
+cargo run --release --bin tenk-raw-to-parquet
+
+#    hf_upload_folder/tenk_itemized/ (ticker_symbol, cik, accession_number,
+#    filed_date, form_type, fy, fp, is_adequate, is_canonical,
+#    canonical_accession, item_1, item_7)
+cargo run --release --bin tenk-itemized-to-parquet
+```
+
+CIKs normalize to zero-padded 10 digits (blank → NULL, zero/invalid aborts);
+tickers join on the sanitized on-disk directory name. The itemized exporter
+refuses to run when the periods CSV is missing or older than the audit CSV.
+
 ## Feature flags
 
 | Feature   | Default  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

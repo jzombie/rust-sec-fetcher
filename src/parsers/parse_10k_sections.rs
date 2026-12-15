@@ -300,6 +300,15 @@ pub fn extract_sections_from_document(raw: &str) -> Result<TenKSections, Html2Te
 /// BPOP 2013 10-K). Files over `LARGE_FILE_BYTES` bypass html2text entirely
 /// and use the O(n) tag-strip path instead — slightly lossy on tables, but
 /// no crash and still fine for `^ITEM` heading detection.
+///
+/// Operational note: a caught html2text panic **still prints** to stderr
+/// (`thread '<unnamed>' panicked at html2text-…`) because Rust's default
+/// panic hook fires before `catch_unwind` recovers. Expect these lines on a
+/// full-corpus run — they are noise, not a crash: the affected filing is
+/// recovered via the tag-strip fallback and still produces a normal row.
+/// Progress also advances per parse chunk, so a chunk containing several
+/// 15–20 MB filings looks stalled for minutes while `html2text` grinds
+/// through them single-filing at a time.
 const LARGE_FILE_BYTES: usize = 20 * 1024 * 1024;
 
 fn html2text_to_plain(html: &str) -> Result<String, Html2TextPanic> {
