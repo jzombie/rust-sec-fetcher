@@ -406,6 +406,22 @@ CIKs normalize to zero-padded 10 digits (blank → NULL, zero/invalid aborts);
 tickers join on the sanitized on-disk directory name. The itemized exporter
 refuses to run when the periods CSV is missing or older than the audit CSV.
 
+Both Parquet schemas are locked with `schema-seal` (keyless drift locking,
+no signatures): column names stay single-sourced in `sec-fetcher-shared`
+(`TENK_*_PARQUET_COLUMNS`), while the code specs in
+`src/utils/tenk_schemas.rs` own each column's type, nullability, and
+description — each exporter's Arrow schema is derived from its spec, and
+tests reconcile the two. `schemas/tenk_raw.v1.json` /
+`schemas/tenk_itemized.v1.json` are the committed lockfiles `cargo test`
+compares against. At runtime each exporter verifies the embedded lockfile
+fingerprint at startup, stamps `schema_seal.id` / `.version` /
+`.fingerprint` into every shard footer, and enforces the spec on every
+batch. After editing a spec, re-dump and review the diff:
+`cargo run --example dump_tenk_schemas`.
+Backward-compatible additions bump `version`; breaking changes (rename /
+type / tightening) ship as a new `id` (e.g. `tenk_raw_v2`), never an
+in-place edit of a committed lockfile.
+
 ## Feature flags
 
 | Feature   | Default  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

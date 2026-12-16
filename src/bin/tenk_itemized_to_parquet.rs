@@ -52,8 +52,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::{BooleanArray, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_array::{ArrayRef, BooleanArray, StringArray};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use rayon::prelude::*;
 use sec_fetcher::parsers::extract_sections_from_document;
@@ -61,6 +60,7 @@ use sec_fetcher::utils::tenk_parquet::{
     DEFAULT_ROW_GROUP_TARGET_BYTES, DEFAULT_SHARD_TARGET_BYTES, ShardedParquetWriter, cik_ordering,
     collect_tenk_filing_files, human, purge_stale_shards,
 };
+use sec_fetcher::utils::tenk_schemas::{SealedSchema, tenk_itemized_sealed_schema};
 
 /// Filings parsed per parallel chunk: bounds peak RAM (raw text plus
 /// extracted sections for 32 large filings) while keeping all cores busy.
@@ -286,105 +286,14 @@ fn check_periods_freshness(periods: &Path, audit: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn schema() -> Arc<Schema> {
-    use sec_fetcher_shared::{
-        TENK_AUDIT_COL_ACCESSION, TENK_AUDIT_COL_CIK, TENK_AUDIT_COL_FILED_DATE,
-        TENK_AUDIT_COL_FORM_TYPE, TENK_AUDIT_COL_IS_ADEQUATE, TENK_PARQUET_COL_ITEM_1,
-        TENK_PARQUET_COL_ITEM_7, TENK_PARQUET_COL_TICKER_SYMBOL,
-        TENK_PERIOD_COL_CANONICAL_ACCESSION, TENK_PERIOD_COL_FP, TENK_PERIOD_COL_FY,
-        TENK_PERIOD_COL_IS_CANONICAL,
-    };
-    Arc::new(Schema::new(vec![
-        doc_field(
-            TENK_PARQUET_COL_TICKER_SYMBOL,
-            DataType::Utf8,
-            false,
-            "Directory ticker the filing was pulled under (sanitized on disk, e.g. BF_A for BF/A).",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_CIK,
-            DataType::Utf8,
-            true,
-            "CIK of the issuer, zero-padded 10-digit SEC identifier.",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_ACCESSION,
-            DataType::Utf8,
-            false,
-            "EDGAR accession of the filing, canonical dashed form.",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_FILED_DATE,
-            DataType::Utf8,
-            true,
-            "Filing date from the audit manifest (YYYY-MM-DD); null when the periods CSV has no row.",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_FORM_TYPE,
-            DataType::Utf8,
-            true,
-            "SEC form of the filing (10-K, 10-K/A, ...); null when unannotated.",
-        ),
-        doc_field(
-            TENK_PERIOD_COL_FY,
-            DataType::Utf8,
-            true,
-            "Fiscal year from the fundamentals join; null when unmatched (e.g. pre-XBRL).",
-        ),
-        doc_field(
-            TENK_PERIOD_COL_FP,
-            DataType::Utf8,
-            true,
-            "Fiscal period slot (FY, Q1-Q3); year-end Q4 normalized to FY; null when unmatched.",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_IS_ADEQUATE,
-            DataType::Boolean,
-            false,
-            "True when item_1_chars >= 400 and item_7_chars >= 2000 on the extracted plain text.",
-        ),
-        doc_field(
-            TENK_PERIOD_COL_IS_CANONICAL,
-            DataType::Boolean,
-            false,
-            "True for the latest adequate row per (company, fy) group; the scored representative.",
-        ),
-        doc_field(
-            TENK_PERIOD_COL_CANONICAL_ACCESSION,
-            DataType::Utf8,
-            true,
-            "Accession of the canonical row for the period; equals own accession when canonical.",
-        ),
-        doc_field(
-            TENK_PARQUET_COL_ITEM_1,
-            DataType::Utf8,
-            true,
-            "Full Item 1 (Business) extracted text; null when absent or unparsable.",
-        ),
-        doc_field(
-            TENK_PARQUET_COL_ITEM_7,
-            DataType::Utf8,
-            true,
-            "Full Item 7 (MD&A) extracted text; null when absent or unparsable.",
-        ),
-    ]))
-}
-
-/// Build a field carrying a `description` entry in its Arrow metadata.
-/// The `parquet` crate's `ArrowWriter` persists the Arrow schema (metadata
-/// included) in the file footer, so `pyarrow` / HF `datasets` surface these
-/// as `field.metadata["description"]` (see
-/// [`sec_fetcher_shared::PARQUET_FIELD_METADATA_DESCRIPTION`]).
-fn doc_field(
-    name: impl Into<String>,
-    data_type: DataType,
-    nullable: bool,
-    description: &str,
-) -> Field {
-    Field::new(name.into(), data_type, nullable).with_metadata(HashMap::from([(
-        sec_fetcher_shared::PARQUET_FIELD_METADATA_DESCRIPTION.to_string(),
-        description.to_string(),
-    )]))
+/// Sealed runtime contract for this exporter (lockfile
+/// `schemas/tenk_itemized.v1.json`, embedded at compile time).
+/// Construction is the startup gate: it panics if the compiled spec's
+/// fingerprint diverges from the committed lockfile. Column names come
+/// from `sec_fetcher_shared`; types/nullability/descriptions from the
+/// spec in `utils::tenk_schemas`, reconciled by its tests.
+fn sealed_schema() -> SealedSchema {
+    tenk_itemized_sealed_schema()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -461,10 +370,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("found {total} file(s)\n");
 
     let start = std::time::Instant::now();
-    let schema = schema();
+    // Startup gate: verifies the embedded lockfile fingerprint against
+    // the compiled spec (panics on drift) before any shard is opened.
+    // The writer owns a clone of the same sealed contract and
+    // re-enforces it on every batch; this exporter keeps `sealed` to
+    // enforce column names/types at batch assembly below.
+    let sealed = sealed_schema();
     let mut sharded = ShardedParquetWriter::new(
         dest.clone(),
-        Arc::clone(&schema),
+        sealed.clone(),
         args.target_bytes,
         DEFAULT_ROW_GROUP_TARGET_BYTES,
     );
@@ -508,23 +422,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let item_bytes =
                 item_1.as_ref().map_or(0, String::len) + item_7.as_ref().map_or(0, String::len);
-            let batch = RecordBatch::try_new(
-                Arc::clone(&schema),
-                vec![
-                    Arc::new(StringArray::from(vec![ticker.as_str()])),
-                    Arc::new(StringArray::from(vec![ann.cik.as_deref()])),
-                    Arc::new(StringArray::from(vec![accession.as_str()])),
-                    Arc::new(StringArray::from(vec![ann.filed_date.as_deref()])),
-                    Arc::new(StringArray::from(vec![ann.form_type.as_deref()])),
-                    Arc::new(StringArray::from(vec![ann.fy.as_deref()])),
-                    Arc::new(StringArray::from(vec![ann.fp.as_deref()])),
-                    Arc::new(BooleanArray::from(vec![ann.is_adequate])),
-                    Arc::new(BooleanArray::from(vec![ann.is_canonical])),
-                    Arc::new(StringArray::from(vec![ann.canonical_accession.as_deref()])),
-                    Arc::new(StringArray::from(vec![item_1.as_deref()])),
-                    Arc::new(StringArray::from(vec![item_7.as_deref()])),
-                ],
-            )?;
+            let batch = sealed.build_batch(vec![
+                (
+                    sec_fetcher_shared::TENK_PARQUET_COL_TICKER_SYMBOL,
+                    Arc::new(StringArray::from(vec![ticker.as_str()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_AUDIT_COL_CIK,
+                    Arc::new(StringArray::from(vec![ann.cik.as_deref()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_AUDIT_COL_ACCESSION,
+                    Arc::new(StringArray::from(vec![accession.as_str()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_AUDIT_COL_FILED_DATE,
+                    Arc::new(StringArray::from(vec![ann.filed_date.as_deref()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_AUDIT_COL_FORM_TYPE,
+                    Arc::new(StringArray::from(vec![ann.form_type.as_deref()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_PERIOD_COL_FY,
+                    Arc::new(StringArray::from(vec![ann.fy.as_deref()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_PERIOD_COL_FP,
+                    Arc::new(StringArray::from(vec![ann.fp.as_deref()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_AUDIT_COL_IS_ADEQUATE,
+                    Arc::new(BooleanArray::from(vec![ann.is_adequate])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_PERIOD_COL_IS_CANONICAL,
+                    Arc::new(BooleanArray::from(vec![ann.is_canonical])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_PERIOD_COL_CANONICAL_ACCESSION,
+                    Arc::new(StringArray::from(vec![ann.canonical_accession.as_deref()]))
+                        as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_PARQUET_COL_ITEM_1,
+                    Arc::new(StringArray::from(vec![item_1.as_deref()])) as ArrayRef,
+                ),
+                (
+                    sec_fetcher_shared::TENK_PARQUET_COL_ITEM_7,
+                    Arc::new(StringArray::from(vec![item_7.as_deref()])) as ArrayRef,
+                ),
+            ])?;
             sharded.write_batch(&batch, item_bytes)?;
             done += 1;
         }
@@ -573,11 +521,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
+    use arrow_array::RecordBatch;
+
     #[test]
     fn schema_has_annotations_and_nullable_items() {
         // Order is pinned once in shared (`parquet_column_orders_match_wire_format`);
         // here we prove the built schema follows the shared arrays.
-        let schema = schema();
+        let schema = sealed_schema().arrow_schema();
         assert_eq!(
             schema
                 .fields()
@@ -602,7 +552,7 @@ mod tests {
 
     #[test]
     fn every_field_carries_a_description() {
-        for f in schema().fields() {
+        for f in sealed_schema().arrow_schema().fields() {
             let desc = f
                 .metadata()
                 .get(sec_fetcher_shared::PARQUET_FIELD_METADATA_DESCRIPTION);
@@ -919,7 +869,7 @@ mod tests {
             canonical_accession: Some("0001-01-000009".to_string()),
         };
         let batch = RecordBatch::try_new(
-            schema(),
+            sealed_schema().arrow_schema(),
             vec![
                 Arc::new(StringArray::from(vec!["TICK"])),
                 Arc::new(StringArray::from(vec![ann.cik.as_deref()])),

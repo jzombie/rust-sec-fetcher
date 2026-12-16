@@ -28,6 +28,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          # Full history: the schema-seal commit gate
+          # (`lockfiles_are_committed_to_git`) runs `git log` per lockfile,
+          # which a shallow checkout cannot answer for files last touched
+          # before HEAD.
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -45,7 +51,15 @@ jobs:
           shared-key: test-${{ matrix.flags }}
 
       - name: Test
-        run: cargo test --workspace --all-features --lib --bins --tests --examples -- --include-ignored
+        run: cargo test --workspace --all-features --lib --bins --tests --examples
+
+      # schema-seal commit gate: `#[ignore]`d in local `cargo test` so the
+      # edit -> dump -> test -> commit workflow stays green pre-commit;
+      # enforced here, explicitly, against the committed checkout. The
+      # main step above runs no `--include-ignored`, so no ignored test
+      # (least of all a lockfile-writing helper) executes there.
+      - name: Schema lockfiles are committed (schema-seal gate)
+        run: cargo test -p sec-fetcher --lib utils::tenk_schemas::tests::lockfiles_are_committed_to_git -- --ignored --exact --nocapture
 
   test:
     name: test

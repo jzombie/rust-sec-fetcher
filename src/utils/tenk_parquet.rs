@@ -5,8 +5,13 @@
 //! `tenk-itemized-to-parquet` (12 columns per
 //! `TENK_ITEMIZED_PARQUET_COLUMNS`) so shard naming, rotation thresholds,
 //! file filtering, and atomic rename behavior stay identical across
-//! datasets. This module is schema-agnostic: it writes caller-supplied
-//! `RecordBatch` values without inspecting column positions or names.
+//! datasets. Discovery, rotation, and shard naming are
+//! schema-agnostic, but the writer is not: [`ShardedParquetWriter`]
+//! owns the exporter's [`SealedSchema`] and enforces its spec on every
+//! batch before writing (see [`crate::utils::tenk_schemas`]). Column
+//! names come from `sec_fetcher_shared`; the locked
+//! type/nullability/description definitions live in
+//! [`crate::utils::tenk_schemas`] (`tenk_raw` / `tenk_itemized` specs).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +21,12 @@ use arrow_array::RecordBatch;
 use arrow_schema::Schema;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
+use parquet::file::metadata::KeyValue;
 use parquet::file::properties::WriterProperties;
+
+use crate::utils::tenk_schemas::{
+    META_SCHEMA_SEAL_FINGERPRINT, META_SCHEMA_SEAL_ID, META_SCHEMA_SEAL_VERSION, SealedSchema,
+};
 
 /// Target compressed size per output shard, sized for the Hugging Face
 /// Dataset Viewer.
@@ -232,9 +242,14 @@ pub fn human(bytes: u64) -> String {
 /// rename. File discovery stays sorted upstream; this writer preserves that
 /// order. Parsing may run on worker threads, but all `write_batch` calls
 /// must happen on one thread in sorted order.
+///
+/// The writer owns the exporter's [`SealedSchema`] (lockfile-verified
+/// at construction) and enforces it on every `write_batch`. Each
+/// shard's footer carries the seal as key-value metadata
+/// (`schema_seal.id` / `.version` / `.fingerprint`).
 pub struct ShardedParquetWriter {
     dest: PathBuf,
-    schema: Arc<Schema>,
+    sealed: SealedSchema,
     target_bytes: u64,
     row_group_target_bytes: usize,
     writer: Option<ArrowWriter<fs::File>>,
@@ -244,16 +259,19 @@ pub struct ShardedParquetWriter {
 }
 
 impl ShardedParquetWriter {
-    /// Create a writer for `batch_NNNN.parquet` shards under `dest`.
+    /// Create a writer for `batch_NNNN.parquet` shards under `dest`,
+    /// governed by `sealed` (constructed via
+    /// `tenk_raw_sealed_schema()` / `tenk_itemized_sealed_schema()`, which
+    /// already verified the embedded lockfile at startup).
     pub fn new(
         dest: PathBuf,
-        schema: Arc<Schema>,
+        sealed: SealedSchema,
         target_bytes: u64,
         row_group_target_bytes: usize,
     ) -> Self {
         Self {
             dest,
-            schema,
+            sealed,
             target_bytes,
             row_group_target_bytes,
             writer: None,
@@ -261,6 +279,12 @@ impl ShardedParquetWriter {
             output_idx: 0,
             row_group_bytes: 0,
         }
+    }
+
+    /// The sealed Arrow schema every shard is written with (seal-stamped
+    /// top-level metadata included).
+    pub fn arrow_schema(&self) -> Arc<Schema> {
+        self.sealed.arrow_schema()
     }
 
     /// One-based index of the current shard (0 when nothing written yet).
@@ -271,11 +295,18 @@ impl ShardedParquetWriter {
     /// Append one batch, flushing a full row group and rotating shards as
     /// thresholds require. `uncompressed_bytes` tracks the buffered payload
     /// size driving row-group flushes.
+    ///
+    /// The batch is first enforced against the writer's sealed spec
+    /// (field order/types, nullability and null counts, seal
+    /// fingerprint); a violating batch errors before any shard file is
+    /// touched.
     pub fn write_batch(
         &mut self,
         batch: &RecordBatch,
         uncompressed_bytes: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        self.sealed.enforce_batch(batch)?;
+
         if self.writer.is_none() {
             self.output_idx += 1;
             let final_path = self
@@ -284,13 +315,31 @@ impl ShardedParquetWriter {
             let tmp_path = self
                 .dest
                 .join(format!("batch_{:04}.parquet.tmp", self.output_idx));
+            // Stamp the seal as plain Parquet key-value metadata too:
+            // the Arrow schema's top-level metadata rides in the embedded
+            // `ARROW:schema` hint, which not every reader surfaces, while
+            // footer key-value pairs are visible to all of them.
             let props = WriterProperties::builder()
                 .set_compression(Compression::ZSTD(Default::default()))
+                .set_key_value_metadata(Some(vec![
+                    KeyValue::new(
+                        META_SCHEMA_SEAL_ID.to_string(),
+                        self.sealed.id().to_string(),
+                    ),
+                    KeyValue::new(
+                        META_SCHEMA_SEAL_VERSION.to_string(),
+                        self.sealed.version().to_string(),
+                    ),
+                    KeyValue::new(
+                        META_SCHEMA_SEAL_FINGERPRINT.to_string(),
+                        self.sealed.fingerprint().to_string(),
+                    ),
+                ]))
                 .build();
             let file = fs::File::create(&tmp_path)?;
             self.writer = Some(ArrowWriter::try_new(
                 file,
-                Arc::clone(&self.schema),
+                self.sealed.arrow_schema(),
                 Some(props),
             )?);
             self.cur_paths = Some((tmp_path, final_path));
@@ -357,8 +406,8 @@ mod tests {
 
     #[test]
     fn collect_files_sorts_deterministically() {
-        let dir = std::env::temp_dir().join("tenk_parquet_sort_test");
-        let _ = fs::remove_dir_all(&dir);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
         fs::create_dir_all(dir.join("ZZZ")).unwrap();
         fs::create_dir_all(dir.join("AAA")).unwrap();
         fs::create_dir_all(dir.join(".hidden_dir")).unwrap();
@@ -377,14 +426,12 @@ mod tests {
             keys,
             vec![("AAA", "c"), ("ZZZ", "a"), ("ZZZ", "b"), ("ZZZ", "u")]
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn purge_removes_stale_shards_only() {
-        let dir = std::env::temp_dir().join("tenk_parquet_purge_test");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
         for name in [
             "batch_0001.parquet",
             "batch_0002.parquet.tmp",
@@ -400,27 +447,35 @@ mod tests {
             .collect();
         remaining.sort();
         assert_eq!(remaining, vec!["batch_notes.txt", "keep.csv"]);
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn raw_batch(schema: &Arc<Schema>) -> RecordBatch {
+        use arrow_array::StringArray;
+        RecordBatch::try_new(
+            Arc::clone(schema),
+            vec![
+                Arc::new(StringArray::from(vec!["AAPL"])),
+                Arc::new(StringArray::from(vec![Some("0000320193")])),
+                Arc::new(StringArray::from(vec!["0000320193-24-000001"])),
+                Arc::new(StringArray::from(vec!["filing text"])),
+            ],
+        )
+        .unwrap()
     }
 
     #[test]
     fn sharded_writer_rotates_and_renames_cleanly() {
-        use arrow_array::StringArray;
-        use arrow_schema::{DataType, Field};
+        use crate::utils::tenk_schemas::tenk_raw_sealed_schema;
 
-        let dir = std::env::temp_dir().join("tenk_parquet_sharded_writer_test");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
 
-        let schema = Arc::new(Schema::new(vec![Field::new("val", DataType::Utf8, false)]));
-        let mut writer = ShardedParquetWriter::new(dir.clone(), Arc::clone(&schema), 1, 1);
+        let sealed = tenk_raw_sealed_schema();
+        let schema = sealed.arrow_schema();
+        let mut writer = ShardedParquetWriter::new(dir.clone(), sealed, 1, 1);
 
-        for v in ["row_one", "row_two"] {
-            let batch = RecordBatch::try_new(
-                Arc::clone(&schema),
-                vec![Arc::new(StringArray::from(vec![v]))],
-            )
-            .unwrap();
+        for _ in 0..2 {
+            let batch = raw_batch(&schema);
             writer.write_batch(&batch, 16).unwrap();
         }
         let shards = writer.finish().unwrap();
@@ -429,26 +484,119 @@ mod tests {
         assert!(dir.join("batch_0002.parquet").is_file());
         assert!(!dir.join("batch_0001.parquet.tmp").exists());
         assert!(!dir.join("batch_0002.parquet.tmp").exists());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn sharded_writer_empty_input_produces_no_shards() {
-        use arrow_schema::{DataType, Field};
+        use crate::utils::tenk_schemas::tenk_raw_sealed_schema;
 
-        let dir = std::env::temp_dir().join("tenk_parquet_sharded_writer_empty_test");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
 
-        let schema = Arc::new(Schema::new(vec![Field::new("val", DataType::Utf8, false)]));
-        let writer = ShardedParquetWriter::new(dir.clone(), Arc::clone(&schema), 1, 1);
+        let writer = ShardedParquetWriter::new(dir.clone(), tenk_raw_sealed_schema(), 1, 1);
         let shards = writer.finish().unwrap();
         assert_eq!(shards, 0);
         assert!(!dir.join("batch_0001.parquet").exists());
         assert!(!dir.join("batch_0001.parquet.tmp").exists());
+    }
 
-        let _ = fs::remove_dir_all(&dir);
+    #[test]
+    fn sharded_writer_rejects_batches_that_violate_the_sealed_spec() {
+        use crate::utils::tenk_schemas::tenk_raw_sealed_schema;
+        use arrow_schema::Schema;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
+
+        let sealed = tenk_raw_sealed_schema();
+        let schema = sealed.arrow_schema();
+        let mut writer = ShardedParquetWriter::new(dir.clone(), sealed, 1, 1);
+
+        // Same fields, no seal stamp (bare `Schema::new`): the writer
+        // must refuse before creating any shard file (first seal key
+        // checked is `schema_seal.id`).
+        let bare = Arc::new(Schema::new(
+            schema
+                .fields()
+                .iter()
+                .map(|f| (**f).clone())
+                .collect::<Vec<_>>(),
+        ));
+        let err = writer.write_batch(&raw_batch(&bare), 16).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("missing or mismatched seal (expected tenk_raw)"),
+            "{err}"
+        );
+
+        // Reordered fields (all Utf8, so `try_new` alone accepts the
+        // arrays): positional order enforcement must refuse.
+        let reversed_fields: Vec<_> = schema
+            .fields()
+            .iter()
+            .rev()
+            .map(|f| (**f).clone())
+            .collect();
+        let reversed_schema = Arc::new(Schema::new_with_metadata(
+            reversed_fields,
+            schema.metadata().clone(),
+        ));
+        let reversed_batch = raw_batch(&reversed_schema);
+        let err = writer.write_batch(&reversed_batch, 16).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("column 0 expected `ticker_symbol`, got `raw_text`"),
+            "{err}"
+        );
+
+        // Nullable column (`cik`) made non-nullable, seal intact: exact
+        // nullability enforcement must refuse (previously this passed
+        // `enforce_batch` and failed inside `ArrowWriter::write`).
+        use arrow_schema::Field;
+        let mut nullability_fields: Vec<Field> =
+            schema.fields().iter().map(|f| (**f).clone()).collect();
+        let cik = &nullability_fields[1];
+        nullability_fields[1] = Field::new(cik.name(), cik.data_type().clone(), false)
+            .with_metadata(cik.metadata().clone());
+        let nullability_schema = Arc::new(Schema::new_with_metadata(
+            nullability_fields,
+            schema.metadata().clone(),
+        ));
+        let err = writer
+            .write_batch(&raw_batch(&nullability_schema), 16)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("column `cik` nullability mismatch"),
+            "{err}"
+        );
+
+        // Wrong seal version, fields intact: the full stamp must match.
+        use crate::utils::tenk_schemas::META_SCHEMA_SEAL_VERSION;
+        let mut wrong_version_meta = schema.metadata().clone();
+        wrong_version_meta.insert(META_SCHEMA_SEAL_VERSION, "999");
+        let wrong_version_schema = Arc::new(Schema::new_with_metadata(
+            schema
+                .fields()
+                .iter()
+                .map(|f| (**f).clone())
+                .collect::<Vec<_>>(),
+            wrong_version_meta,
+        ));
+        let err = writer
+            .write_batch(&raw_batch(&wrong_version_schema), 16)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("missing or mismatched seal (expected 1)"),
+            "{err}"
+        );
+
+        // All rejections happened before any file was touched, and the
+        // writer is still usable/empty.
+        assert_eq!(writer.finish().unwrap(), 0);
+        assert!(!dir.join("batch_0001.parquet").exists());
+        assert!(!dir.join("batch_0001.parquet.tmp").exists());
     }
 
     #[test]

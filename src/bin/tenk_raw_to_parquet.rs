@@ -24,18 +24,17 @@
 //! cargo run --release --bin tenk-raw-to-parquet
 //! ```
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_array::{ArrayRef, StringArray};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use sec_fetcher::utils::tenk_parquet::{
     DEFAULT_ROW_GROUP_TARGET_BYTES, DEFAULT_SHARD_TARGET_BYTES, ShardedParquetWriter, cik_ordering,
     collect_tenk_filing_files, human, purge_stale_shards,
 };
+use sec_fetcher::utils::tenk_schemas::{SealedSchema, tenk_raw_sealed_schema};
 
 #[derive(Parser)]
 #[command(
@@ -56,54 +55,14 @@ struct Args {
     target_bytes: u64,
 }
 
-/// Build a field carrying a `description` entry in its Arrow metadata.
-/// The `parquet` crate's `ArrowWriter` persists the Arrow schema (metadata
-/// included) in the file footer, so `pyarrow` / HF `datasets` surface these
-/// as `field.metadata["description"]` (see
-/// [`sec_fetcher_shared::PARQUET_FIELD_METADATA_DESCRIPTION`]).
-fn doc_field(
-    name: impl Into<String>,
-    data_type: DataType,
-    nullable: bool,
-    description: &str,
-) -> Field {
-    Field::new(name.into(), data_type, nullable).with_metadata(HashMap::from([(
-        sec_fetcher_shared::PARQUET_FIELD_METADATA_DESCRIPTION.to_string(),
-        description.to_string(),
-    )]))
-}
-
-fn schema() -> Arc<Schema> {
-    use sec_fetcher_shared::{
-        TENK_AUDIT_COL_ACCESSION, TENK_AUDIT_COL_CIK, TENK_PARQUET_COL_RAW_TEXT,
-        TENK_PARQUET_COL_TICKER_SYMBOL,
-    };
-    Arc::new(Schema::new(vec![
-        doc_field(
-            TENK_PARQUET_COL_TICKER_SYMBOL,
-            DataType::Utf8,
-            false,
-            "Directory ticker the filing was pulled under (sanitized on disk, e.g. BF_A for BF/A).",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_CIK,
-            DataType::Utf8,
-            true,
-            "CIK of the issuer, zero-padded 10-digit SEC identifier.",
-        ),
-        doc_field(
-            TENK_AUDIT_COL_ACCESSION,
-            DataType::Utf8,
-            false,
-            "EDGAR accession of the filing, canonical dashed form.",
-        ),
-        doc_field(
-            TENK_PARQUET_COL_RAW_TEXT,
-            DataType::Utf8,
-            false,
-            "Full filing document text, lossy UTF-8 decoded.",
-        ),
-    ]))
+/// Sealed runtime contract for this exporter (lockfile
+/// `schemas/tenk_raw.v1.json`, embedded at compile time). Construction
+/// is the startup gate: it panics if the compiled spec's fingerprint
+/// diverges from the committed lockfile. Column names come from
+/// `sec_fetcher_shared`; types/nullability/descriptions from the spec
+/// in `utils::tenk_schemas`, reconciled by its tests.
+fn sealed_schema() -> SealedSchema {
+    tenk_raw_sealed_schema()
 }
 
 /// `errors="replace"` equivalent: lossy UTF-8 decode, reusing the read
@@ -201,10 +160,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("found {total} file(s)\n");
 
     let start = std::time::Instant::now();
-    let schema = schema();
+    // Startup gate: verifies the embedded lockfile fingerprint against
+    // the compiled spec (panics on drift) before any shard is opened.
+    // The writer owns a clone of the same sealed contract and
+    // re-enforces it on every batch; this exporter keeps `sealed` to
+    // enforce column names/types at batch assembly below.
+    let sealed = sealed_schema();
     let mut sharded = ShardedParquetWriter::new(
         dest.clone(),
-        Arc::clone(&schema),
+        sealed.clone(),
         args.target_bytes,
         DEFAULT_ROW_GROUP_TARGET_BYTES,
     );
@@ -226,15 +190,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             missing_cik += 1;
         }
 
-        let batch = RecordBatch::try_new(
-            Arc::clone(&schema),
-            vec![
-                Arc::new(StringArray::from(vec![ticker.as_str()])),
-                Arc::new(StringArray::from(vec![cik.as_deref()])),
-                Arc::new(StringArray::from(vec![accession.as_str()])),
-                Arc::new(StringArray::from(vec![text.as_str()])),
-            ],
-        )?;
+        let batch = sealed.build_batch(vec![
+            (
+                sec_fetcher_shared::TENK_PARQUET_COL_TICKER_SYMBOL,
+                Arc::new(StringArray::from(vec![ticker.as_str()])) as ArrayRef,
+            ),
+            (
+                sec_fetcher_shared::TENK_AUDIT_COL_CIK,
+                Arc::new(StringArray::from(vec![cik.as_deref()])) as ArrayRef,
+            ),
+            (
+                sec_fetcher_shared::TENK_AUDIT_COL_ACCESSION,
+                Arc::new(StringArray::from(vec![accession.as_str()])) as ArrayRef,
+            ),
+            (
+                sec_fetcher_shared::TENK_PARQUET_COL_RAW_TEXT,
+                Arc::new(StringArray::from(vec![text.as_str()])) as ArrayRef,
+            ),
+        ])?;
         sharded.write_batch(&batch, text.len())?;
         done += 1;
 
@@ -280,9 +253,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
+    use arrow_array::RecordBatch;
+
     #[test]
     fn schema_has_accession_and_non_null_text() {
-        let schema = schema();
+        let schema = sealed_schema().arrow_schema();
         assert_eq!(
             schema
                 .fields()
@@ -311,7 +286,7 @@ mod tests {
 
     #[test]
     fn every_field_carries_a_description() {
-        for f in schema().fields() {
+        for f in sealed_schema().arrow_schema().fields() {
             let desc = f
                 .metadata()
                 .get(sec_fetcher_shared::PARQUET_FIELD_METADATA_DESCRIPTION);

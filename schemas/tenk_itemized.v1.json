@@ -1,0 +1,80 @@
+{
+  "id": "tenk_itemized",
+  "version": "1",
+  "description": "Itemized 10-K filings: one row per filing with Item 1 / Item 7 text and audit annotations.",
+  "order_significant": true,
+  "columns": [
+    {
+      "name": "ticker_symbol",
+      "logical_type": "utf8",
+      "nullable": false,
+      "description": "Directory ticker the filing was pulled under (sanitized on disk, e.g. BF_A for BF/A)."
+    },
+    {
+      "name": "cik",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "CIK of the issuer, zero-padded 10-digit SEC identifier."
+    },
+    {
+      "name": "accession_number",
+      "logical_type": "utf8",
+      "nullable": false,
+      "description": "EDGAR accession of the filing, canonical dashed form."
+    },
+    {
+      "name": "filed_date",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "Filing date from the audit manifest (YYYY-MM-DD); null when the periods CSV has no row."
+    },
+    {
+      "name": "form_type",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "SEC form of the filing (10-K, 10-K/A, ...); null when unannotated."
+    },
+    {
+      "name": "fy",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "Fiscal year from the fundamentals join; null when unmatched (e.g. pre-XBRL)."
+    },
+    {
+      "name": "fp",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "Fiscal period slot (FY, Q1-Q3); year-end Q4 normalized to FY; null when unmatched."
+    },
+    {
+      "name": "is_adequate",
+      "logical_type": "boolean",
+      "nullable": false,
+      "description": "True when item_1_chars >= 400 and item_7_chars >= 2000 on the extracted plain text."
+    },
+    {
+      "name": "is_canonical",
+      "logical_type": "boolean",
+      "nullable": false,
+      "description": "True for the latest adequate row per (company, fy) group; the scored representative."
+    },
+    {
+      "name": "canonical_accession",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "Accession of the canonical row for the period; equals own accession when canonical."
+    },
+    {
+      "name": "item_1",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "Full Item 1 (Business) extracted text; null when absent or unparsable."
+    },
+    {
+      "name": "item_7",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "Full Item 7 (MD&A) extracted text; null when absent or unparsable."
+    }
+  ]
+}

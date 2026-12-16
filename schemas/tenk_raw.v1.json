@@ -1,0 +1,32 @@
+{
+  "id": "tenk_raw",
+  "version": "1",
+  "description": "Raw 10-K filings: one row per filing with full document text.",
+  "order_significant": true,
+  "columns": [
+    {
+      "name": "ticker_symbol",
+      "logical_type": "utf8",
+      "nullable": false,
+      "description": "Directory ticker the filing was pulled under (sanitized on disk, e.g. BF_A for BF/A)."
+    },
+    {
+      "name": "cik",
+      "logical_type": "utf8",
+      "nullable": true,
+      "description": "CIK of the issuer, zero-padded 10-digit SEC identifier."
+    },
+    {
+      "name": "accession_number",
+      "logical_type": "utf8",
+      "nullable": false,
+      "description": "EDGAR accession of the filing, canonical dashed form."
+    },
+    {
+      "name": "raw_text",
+      "logical_type": "utf8",
+      "nullable": false,
+      "description": "Full filing document text, lossy UTF-8 decoded."
+    }
+  ]
+}

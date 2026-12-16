@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Locked 10-K Parquet contracts via `schema-seal` 0.3.0 (keyless drift
+  locking): `schemas/tenk_raw.v1.json` and `schemas/tenk_itemized.v1.json`.
+  Code specs in `src/utils/tenk_schemas.rs` own each column's type,
+  nullability, and description (column names remain the
+  `sec_fetcher_shared` constants, reconciled by test), and both exporters
+  derive their Arrow schemas from the specs (per-column descriptions
+  re-attached as field metadata; shard footers also gain `schema_seal.*`
+  metadata).
+  Committed lockfiles fail `cargo test` on silent rewrites, breaking
+  changes ship as a new id, and uncommitted lockfiles fail the CI commit
+  gate (ignored in local `cargo test`, so the dump-before-commit workflow
+  stays green). At runtime both exporters verify the embedded lockfile
+  fingerprint at startup, stamp the seal into every shard footer, and
+  enforce the spec on every batch.
+
 ## [0.8.0-alpha] - 2026-12-14
 
 ### Added

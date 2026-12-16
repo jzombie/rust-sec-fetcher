@@ -59,6 +59,8 @@ reqwest = { version = "0.13.5", features = ["json"] }
 reqwest-drive = "0.13.5-alpha.2"
 rust_decimal = { version = "1.43.0", features = ["serde"] }
 rust_decimal_macros = "1.40.0"
+# `path` is the local pre-release checkout; drop it once 0.3.0 is published.
+schema-seal = { version = "0.3.0", path = "../schema-seal", features = ["arrow", "arrow-array"] }
 schemars = "1.2.3"
 sec-fetcher-shared = { path = "sec-fetcher-shared", version = "0.8.0-alpha" }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -141,6 +143,7 @@ reqwest = { workspace = true, features = ["json"] }
 reqwest-drive.workspace = true
 rust_decimal = { workspace = true, features = ["serde"] }
 rust_decimal_macros.workspace = true
+schema-seal.workspace = true
 schemars.workspace = true
 sec-fetcher-shared.workspace = true
 serde = { workspace = true, features = ["derive"] }

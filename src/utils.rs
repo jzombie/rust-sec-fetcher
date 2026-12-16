@@ -9,6 +9,7 @@ pub use is_interactive_mode::{is_interactive_mode, set_interactive_mode_override
 
 pub mod tenk_manifest;
 pub mod tenk_parquet;
+pub mod tenk_schemas;
 
 mod vec_extensions;
 pub use vec_extensions::VecExtensions;
