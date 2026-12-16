@@ -44,7 +44,8 @@
 //! metadata. Batches are assembled via [`SealedSchema::build_batch`]
 //! (named columns checked against the spec) and re-enforced by the
 //! writer on every `write_batch`; both delegate to the upstream
-//! `schema_seal::build_record_batch` / `validate_record_batch_with_fingerprint`.
+//! `schema_seal::Validator` (`build_record_batch` /
+//! `Validate<RecordBatch>`).
 //!
 //! Only the sealed-schema derivations are public API (none expose
 //! `TableSchema` in their signatures); the spec constructors stay
@@ -56,7 +57,7 @@ use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::Schema;
-use schema_seal::{ColumnSpec, LogicalType, TableSchema};
+use schema_seal::{ColumnSpec, LogicalType, TableSchema, Validate, Validator};
 
 /// Committed `tenk_raw` lockfile, embedded at compile time so startup
 /// verification needs no filesystem or repo checkout.
@@ -285,8 +286,18 @@ impl SealedSchema {
     /// spec order, so a positional swap of same-type columns fails here
     /// even though `RecordBatch::try_new` alone would accept it.
     pub fn build_batch(&self, named_columns: Vec<(&str, ArrayRef)>) -> Result<RecordBatch, String> {
-        schema_seal::build_record_batch(&self.spec, Arc::clone(&self.arrow), named_columns)
+        self.validator()?
+            .build_record_batch(Arc::clone(&self.arrow), named_columns)
             .map_err(|e| e.to_string())
+    }
+
+    /// Compile the upstream validator for this spec. `Validator` borrows
+    /// the spec, so it cannot be stored alongside the owned `spec` field;
+    /// compiling per call re-validates the (tiny) spec and re-hashes its
+    /// canonical bytes, negligible next to a batch's Parquet I/O. Strict
+    /// mode + required stamp match the closed-world write contract.
+    fn validator(&self) -> Result<Validator<'_>, String> {
+        Validator::strict(&self.spec).map_err(|e| e.to_string())
     }
 
     /// Enforce this spec against an already-assembled batch's schema and
@@ -299,8 +310,7 @@ impl SealedSchema {
     /// assembled any other way (e.g. a bare `RecordBatch::try_new`
     /// against a hand-built schema) before a single row group hits disk.
     pub(crate) fn enforce_batch(&self, batch: &RecordBatch) -> Result<(), String> {
-        schema_seal::validate_record_batch_with_fingerprint(&self.spec, &self.fingerprint, batch)
-            .map_err(|e| e.to_string())
+        self.validator()?.validate(batch).map_err(|e| e.to_string())
     }
 }
 
